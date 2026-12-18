@@ -26,7 +26,7 @@ check-typescript:
 	cd typescript && npm ci
 	cd typescript && npm run lint
 	cd typescript && npm run typecheck
-	cd typescript && npm audit --omit=dev --audit-level=high
+	cd typescript && npm audit --audit-level=high
 
 test-typescript: check-typescript
 	cd typescript && npm test

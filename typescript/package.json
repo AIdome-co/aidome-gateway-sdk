@@ -5,8 +5,15 @@
   "description": "First-party Node.js clients for the AIdome AI Gateway and MCP Gateway",
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=22" },
-  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -28,7 +35,7 @@
   "devDependencies": {
     "@types/node": "22.19.11",
     "eslint": "10.17.0",
-    "tsx": "4.21.0",
+    "tsx": "4.23.16",
     "typescript": "5.9.3",
     "typescript-eslint": "8.76.0"
   }
