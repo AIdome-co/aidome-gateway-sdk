@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": "fixture-1",
+  "result": {
+    "resources": [
+      {"uri": "fixture://readme", "name": "readme", "mimeType": "text/plain"}
+    ]
+  }
+}

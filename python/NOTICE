@@ -1,0 +1,3 @@
+AIdome Gateway SDK is intended to be distributed under Apache License 2.0; see LICENSE.
+
+The SDK uses the official OpenAI, Anthropic, HTTPX, and Node.js fetch client implementations as declared by each language package. Third-party package versions and license identifiers are recorded in the generated SBOM and dependency license review. No third-party source is copied into this repository.

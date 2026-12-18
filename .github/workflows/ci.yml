@@ -1,0 +1,86 @@
+name: SDK CI
+
+on:
+  push:
+    branches: [main, "codex/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install uv
+        run: python -m pip install uv==0.12.23
+      - name: Sync locked environment
+        working-directory: python
+        run: uv sync --locked --all-extras
+      - name: Lint, typecheck, and test
+        working-directory: python
+        run: |
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
+          uv run --locked mypy src
+          uv run --locked pytest -q
+          uv run --locked bandit -ll -q -r src
+          mkdir -p .pip-audit-cache/pip .pip-audit-cache/http
+          uv export --locked --all-extras --format requirements.txt --no-emit-project --output-file ./.pip-audit-cache/requirements.txt > /dev/null
+          PIP_CACHE_DIR="$PWD/.pip-audit-cache/pip" uv run --locked pip-audit --strict --cache-dir ./.pip-audit-cache/http --requirement ./.pip-audit-cache/requirements.txt
+          uv run --locked python ../examples/python/fixture_demo.py
+      - name: Scan tracked files for secrets
+        run: uv run --project python --locked detect-secrets-hook --baseline .secrets.baseline --exclude-files 'sbom/.*\.cdx\.json$|^\.secrets\.baseline$' --exclude-lines '(?i)(aidome_(core|docs)_main:|sha-?256|implementation commit:)' $(git ls-files)
+      - name: Build and validate distributions
+        working-directory: python
+        run: |
+          uv run --locked python -m build
+          uv run --locked python -m twine check dist/*
+          uv run --locked python -c 'import glob, zipfile; p=glob.glob("dist/*.whl")[0]; names=zipfile.ZipFile(p).namelist(); assert not any("internal" in n or "/tests/" in n or n.startswith("contracts/") for n in names), names'
+          python -m venv /tmp/gateway-sdk-wheel
+          /tmp/gateway-sdk-wheel/bin/python -m pip install dist/*.whl
+          /tmp/gateway-sdk-wheel/bin/python -c 'import socket; socket.socket.connect=lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected network")); import aidome_gateway; assert aidome_gateway.__version__ == "0.1.0.dev0"'
+
+  node:
+    name: Node.js 22
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - name: Install from lock
+        working-directory: typescript
+        run: npm ci
+      - name: Lint, typecheck, and test
+        working-directory: typescript
+        run: |
+          npm run lint
+          npm run typecheck
+          npm test
+          npm audit --omit=dev --audit-level=high
+          npx tsx ../examples/typescript/fixture-demo.ts
+      - name: Build and inspect package
+        working-directory: typescript
+        run: |
+          npm run build
+          npm pack --dry-run
+          npm pack
+          node --input-type=module -e 'import {execFileSync} from "node:child_process"; import {readdirSync} from "node:fs"; const t=readdirSync(".").find(x=>x.endsWith(".tgz")); const s=execFileSync("tar", ["-tzf", t], {encoding:"utf8"}); if (/internal|\/test\/|contracts\//.test(s) || !s.includes("package/dist/index.d.ts") || !s.includes("package/LICENSE") || !s.includes("package/NOTICE")) process.exit(1)'
+          mkdir -p /tmp/gateway-sdk-node
+          tarball="$(find "$PWD" -maxdepth 1 -name '*.tgz' -print -quit)"
+          npm install --prefix /tmp/gateway-sdk-node "$tarball"
+          cd /tmp/gateway-sdk-node
+          node --input-type=module -e 'import net from "node:net"; net.Socket.prototype.connect = function () { throw new Error("unexpected network access during import") }; const m = await import("@aidome/gateway-sdk"); if (!m.GatewayConfig || !m.MCPClient) process.exit(1)'
