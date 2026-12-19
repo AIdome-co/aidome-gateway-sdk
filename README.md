@@ -1,0 +1,88 @@
+# AIdome Gateway SDK
+
+First-party Python and Node.js helpers for calling a self-hosted AIdome AI Gateway and its MCP Gateway. The SDK uses the official OpenAI and Anthropic clients for inference and provides a small, allowlisted JSON-RPC helper for MCP. Core remains responsible for authentication, tenant isolation, policy, audit, and upstream routing.
+
+**Version:** `0.1.0-dev` candidate. **Readiness:** local implementation candidate; licensed-instance qualification, IP/security approval, and publication are blocked. The repository is private and this work does not publish packages.
+
+## Python
+
+```bash
+python -m pip install './python[openai,anthropic]'
+```
+
+```python
+import os
+
+from aidome_gateway import GatewayConfig, openai_client
+
+gateway = GatewayConfig(
+    base_url="https://gateway.example.test/v1",
+    token_provider=lambda: os.environ["AIDOME_AI_GATEWAY_TOKEN"],
+)
+client = openai_client(gateway)
+reply = client.chat.completions.create(
+    model="openrouter/mistralai/mistral-small-24b-instruct-2501",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(reply.choices[0].message.content)
+client.close()
+```
+
+The sync and async OpenAI factories preserve the upstream client API. The Anthropic factories use Messages against the Gateway root and Bearer authentication. Retries are disabled for native inference clients. Python's OpenAI token callback is resolved for requests; Anthropic and the Node.js native clients snapshot the token when created.
+
+## Node.js
+
+```bash
+cd typescript && npm ci && npm pack
+# In a consuming Node project, install the resulting local tarball:
+npm install /path/to/aidome-gateway-sdk/typescript/aidome-gateway-sdk-0.1.0-dev.0.tgz
+```
+
+```ts
+import { GatewayConfig, createOpenAIClient } from "@aidome/gateway-sdk";
+
+const config = new GatewayConfig({
+  baseURL: "https://gateway.example.test/v1",
+  tokenProvider: () => process.env.AIDOME_AI_GATEWAY_TOKEN ?? "",
+});
+const client = createOpenAIClient(config);
+const reply = await client.chat.completions.create({
+  model: "openrouter/mistralai/mistral-small-24b-instruct-2501",
+  messages: [{ role: "user", content: "Hello" }],
+});
+console.log(reply.choices[0]?.message.content);
+```
+
+Node SDK methods return promises. `createAsyncOpenAIClient` is an alias that makes that behavior explicit. See the [quickstarts](docs/quickstart-python.md) and [runnable fixture examples](examples/).
+
+## MCP
+
+Runtime, inference, and administrator credentials use separate configurations. MCP runtime access requires a credential accepted by the installed Core and the operation's scopes. The SDK does not mint or infer credentials.
+
+```python
+from aidome_gateway import MCPClient, MCPConfig
+
+mcp = MCPClient(MCPConfig(
+    base_url="https://gateway.example.test",
+    token_provider=lambda: os.environ["AIDOME_MCP_RUNTIME_TOKEN"],
+))
+tools = mcp.tools.list("engineering")
+result = mcp.tools.call("engineering", tools[0].name, {"query": "status"})
+mcp.close()
+```
+
+The MCP API is limited to tools/list, tools/call, resources/list, and resources/read through Core's authorized proxy. It never connects directly to upstream MCP servers or automatically executes discovered tools. The helper sends stateless JSON-RPC requests and does not negotiate Streamable HTTP sessions; deployments that require a session need an official MCP transport integration and separate qualification. See [MCP limitations](docs/mcp.md).
+
+## Current evidence and boundaries
+
+Source inspection pins the implementation to the Core and docs default-branch commits in the private engineering evidence ledger. Deterministic fixtures cover the local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
+
+| Capability | State |
+|---|---|
+| Model list/retrieve, OpenAI chat/Responses/embeddings routes, Anthropic Messages | Source-confirmed routes; fixture tests; live model/profile qualification blocked |
+| MCP tools and resources via the Core proxy | Source-confirmed routes/scopes; fixture tests; live tenant/policy qualification blocked |
+| MCP Streamable HTTP session transport | Core handshake confirmed; SDK adapter not implemented |
+| Files, batches, media, completions, videos | Routes exist; this SDK does not claim feature/provider qualification |
+| Decision, rerank, governed vector stores | Not exposed; source/Jira prerequisites remain unqualified |
+
+See [compatibility](docs/compatibility.md), [security notes](docs/security.md), [errors](docs/errors.md), and [contributing](CONTRIBUTING.md). This prerelease is not a product entitlement and does not provide an AIdome Gateway.

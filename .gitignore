@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+build/
+dist/
+*.egg-info/
+*.whl
+*.tar.gz
+node_modules/
+.package-smoke.*/
+python/.pip-audit-cache/
+.coverage
+coverage/
+*.tgz

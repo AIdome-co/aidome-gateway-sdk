@@ -1,0 +1,18 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "openrouter/mistralai/mistral-small-24b-instruct-2501",
+      "object": "model",
+      "created": 1738368000,
+      "owned_by": "openrouter",
+      "display_name": "Mistral Small"
+    },
+    {
+      "id": "aidome/workspace-chat",
+      "object": "model",
+      "created": 1738368001,
+      "owned_by": "aidome"
+    }
+  ]
+}

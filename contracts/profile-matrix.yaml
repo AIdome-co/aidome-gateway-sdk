@@ -1,0 +1,127 @@
+schema_version: 1
+sdk_version: 0.1.0-dev
+source_refs:
+  aidome_core_main: 33c07b90d71bae820bfbde11b7523797e06d490f
+  aidome_docs_main: 88b4bbd9b0d2e304338d4709508a3c55fb6d66e4
+profiles:
+  - operation: models.list
+    language: python,typescript
+    method: GET
+    path: /v1/models
+    credential: inference token provider, configured independently per client
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Exact server-returned model IDs; no local model catalog or provider normalization.
+  - operation: models.retrieve
+    language: python,typescript
+    method: GET
+    path: /v1/models/{model_id}
+    credential: inference token provider, configured independently per client
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Nested slashes are accepted by Core's path converter; URL-encode the model ID as one segment.
+  - operation: openai.chat.completions
+    language: python,typescript
+    method: POST
+    path: /v1/chat/completions
+    credential: inference token provider, configured independently per client
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Official OpenAI client; retries disabled; fixture proves configured origin and request path only.
+  - operation: openai.responses
+    language: python,typescript
+    method: POST
+    path: /v1/responses
+    credential: inference token provider, configured independently per client
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Route is mounted; model/provider/profile parity and connected deployment behavior are not qualified.
+  - operation: openai.embeddings
+    language: python,typescript
+    method: POST
+    path: /v1/embeddings
+    credential: inference token provider, configured independently per client
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Route is mounted. Embedding parity and input governance remain unqualified; no DLP or IBAC coverage claim.
+  - operation: anthropic.messages
+    language: python,typescript
+    method: POST
+    path: /v1/messages
+    credential: inference token provider, configured independently per client
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Native Anthropic client with Bearer authentication and anthropic-version header; retries disabled.
+  - operation: mcp.tools.list
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/{server_slug}/
+    credential: separate MCP runtime token provider
+    required_scope: mcp:tools:list
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Narrow JSON-RPC wrapper; never executes listed tools.
+  - operation: mcp.tools.call
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/{server_slug}/
+    credential: separate MCP runtime token provider
+    required_scope: mcp:tools:call
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Explicit call only; no replay after dispatch ambiguity and no direct upstream connection.
+  - operation: mcp.resources.list
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/{server_slug}/
+    credential: separate MCP runtime token provider
+    required_scope: mcp:resources:list
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Per-server proxy route keeps discovery bound to one configured slug.
+  - operation: mcp.resources.read
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/{server_slug}/
+    credential: separate MCP runtime token provider
+    required_scope: mcp:resources:read
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: The server slug is supplied separately from the resource URI and is passed through Core's scoped proxy.
+  - operation: mcp.admin.list_servers
+    language: python,typescript
+    method: GET
+    path: /api/gateway/mcp/admin/servers/
+    credential: separate administrator credential; never copied from inference or runtime configuration
+    source_status: source_confirmed
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: Read only; Core enforces authentication, administrator role, and organization scope.
+  - operation: decision, rerank, vector stores
+    language: none
+    method: none
+    path: none
+    credential: none
+    source_status: blocked
+    fixture_status: not_applicable
+    live_status: blocked
+    notes: No dedicated mounted routes in the reviewed contract; Jira prerequisites remain To Do.
+  - operation: full MCP Streamable HTTP transport
+    language: none
+    method: none
+    path: /api/gateway/mcp/proxy/
+    credential: none
+    source_status: source_confirmed
+    fixture_status: blocked
+    live_status: blocked
+    notes: Core handshake/version negotiation is implemented; this SDK does not expose an official MCP transport adapter in v0.1.
