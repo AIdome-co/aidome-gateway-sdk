@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "model_name": "openrouter/vendor/qualified-model",
+      "model_info": {
+        "mode": "chat",
+        "max_input_tokens": 32000,
+        "max_output_tokens": 4096,
+        "supports_vision": false,
+        "supports_function_calling": true,
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.000002
+      }
+    }
+  ]
+}

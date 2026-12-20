@@ -181,7 +181,7 @@ class JSONTransport:
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {resolve_token(self.config.token_provider)}",
-            "User-Agent": "aidome-gateway-sdk/0.1.0-dev",
+            "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
         }
         if request_id:
             headers["X-Request-ID"] = request_id
@@ -231,6 +231,57 @@ class JSONTransport:
                 raise TransportError("Gateway transport failed") from None
         raise TransportError("Gateway GET retry budget was exhausted")
 
+    def stream_json(self, url: str, body: object) -> Iterator[Any]:
+        """Yield JSON SSE events from one POST; closing the iterator cancels the request."""
+        if self._closed:
+            raise TransportError("Gateway client is closed")
+        headers = {
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {resolve_token(self.config.token_provider)}",
+            "Content-Type": "application/json",
+            "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
+        }
+        total = 0
+        try:
+            with self._client.stream("POST", url, headers=headers, json=body) as response:
+                if 300 <= response.status_code < 400:
+                    raise UnexpectedRedirectError(
+                        "Gateway redirect was not followed", status_code=response.status_code
+                    )
+                if not 200 <= response.status_code < 300:
+                    content = _read_limited(response, self.config.max_response_bytes)
+                    _raise_http_error(response.status_code, content, response.headers, self.config)
+                if "text/event-stream" not in response.headers.get("content-type", "").lower():
+                    raise ProtocolError(
+                        "Gateway returned a non-streaming response", code="unexpected_content_type"
+                    )
+                data_lines: list[str] = []
+                for line in response.iter_lines():
+                    total += len(line.encode("utf-8")) + 1
+                    if total > self.config.max_response_bytes:
+                        raise ProtocolError(
+                            "Gateway response exceeded the configured size limit",
+                            code="response_too_large",
+                        )
+                    if not line:
+                        if data_lines:
+                            data = "\n".join(data_lines)
+                            data_lines.clear()
+                            if data == "[DONE]":
+                                return
+                            try:
+                                yield json.loads(data)
+                            except json.JSONDecodeError:
+                                raise ProtocolError(
+                                    "Gateway returned malformed SSE JSON", code="malformed_json"
+                                ) from None
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip())
+        except httpx.TimeoutException:
+            raise GatewayTimeoutError("Gateway stream timed out") from None
+        except httpx.RequestError:
+            raise TransportError("Gateway stream transport failed") from None
+
     def close(self) -> None:
         if not self._closed:
             self._closed = True
@@ -274,7 +325,7 @@ class AsyncJSONTransport:
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {resolve_token(self.config.token_provider)}",
-            "User-Agent": "aidome-gateway-sdk/0.1.0-dev",
+            "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
         }
         if request_id:
             headers["X-Request-ID"] = request_id
@@ -322,6 +373,57 @@ class AsyncJSONTransport:
                     ) from None
                 raise TransportError("Gateway transport failed") from None
         raise TransportError("Gateway GET retry budget was exhausted")
+
+    async def stream_json(self, url: str, body: object) -> AsyncIterator[Any]:
+        """Yield JSON SSE events from one POST; closing the iterator cancels the request."""
+        if self._closed:
+            raise TransportError("Gateway client is closed")
+        headers = {
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {resolve_token(self.config.token_provider)}",
+            "Content-Type": "application/json",
+            "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
+        }
+        total = 0
+        try:
+            async with self._client.stream("POST", url, headers=headers, json=body) as response:
+                if 300 <= response.status_code < 400:
+                    raise UnexpectedRedirectError(
+                        "Gateway redirect was not followed", status_code=response.status_code
+                    )
+                if not 200 <= response.status_code < 300:
+                    content = await _read_limited_async(response, self.config.max_response_bytes)
+                    _raise_http_error(response.status_code, content, response.headers, self.config)
+                if "text/event-stream" not in response.headers.get("content-type", "").lower():
+                    raise ProtocolError(
+                        "Gateway returned a non-streaming response", code="unexpected_content_type"
+                    )
+                data_lines: list[str] = []
+                async for line in response.aiter_lines():
+                    total += len(line.encode("utf-8")) + 1
+                    if total > self.config.max_response_bytes:
+                        raise ProtocolError(
+                            "Gateway response exceeded the configured size limit",
+                            code="response_too_large",
+                        )
+                    if not line:
+                        if data_lines:
+                            data = "\n".join(data_lines)
+                            data_lines.clear()
+                            if data == "[DONE]":
+                                return
+                            try:
+                                yield json.loads(data)
+                            except json.JSONDecodeError:
+                                raise ProtocolError(
+                                    "Gateway returned malformed SSE JSON", code="malformed_json"
+                                ) from None
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip())
+        except httpx.TimeoutException:
+            raise GatewayTimeoutError("Gateway stream timed out") from None
+        except httpx.RequestError:
+            raise TransportError("Gateway stream transport failed") from None
 
     async def aclose(self) -> None:
         if not self._closed:

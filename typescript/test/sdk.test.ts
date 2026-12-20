@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
+import { parseModel } from "../src/models.js";
 import {
   AsyncMCPClient,
   AuthenticationError,
@@ -63,10 +64,15 @@ test("model metadata preserves nested IDs, filters sensitive extras, and encodes
     return Response.json(modelFixture);
   });
   const client = new GatewayClient(inferenceConfig(fetch));
-  assert.deepEqual((await client.listModels()).data.map((model) => model.id), [
+  const modelList = await client.listModels();
+  assert.deepEqual(modelList.data.map((model) => model.id), [
     "openrouter/mistralai/mistral-small-24b-instruct-2501",
     "aidome/workspace-chat",
   ]);
+  const listed = modelList.data[0];
+  assert.deepEqual(listed?.supportedParameters, ["tools", "temperature"]);
+  assert.equal(listed?.pricing?.prompt, "0.000001");
+  assert.equal(listed?.pricing?.completion, "0");
   const item = await client.getModel("openrouter/mistralai/mistral-small-24b-instruct-2501");
   client.close();
   assert.equal(item.id, "openrouter/mistralai/mistral-small-24b-instruct-2501");
@@ -85,6 +91,65 @@ test("model path traversal is rejected before the configured fetch", async () =>
   await assert.rejects(client.getModel("../admin"), ValidationError);
   client.close();
   assert.equal(calls, 0);
+});
+
+test("model parser preserves nested public metadata and distinguishes absent from zero pricing", async () => {
+  const legacy = parseModel(await fixture("model.json"));
+  const rich = parseModel(await fixture("model-rich.json"));
+  assert.equal(legacy.pricing, undefined);
+  assert.equal(rich.id, "openrouter/vendor/qualified-model");
+  assert.equal(rich.pricing?.outputCostPer1k, 0);
+  assert.deepEqual(rich.supportedParameters, ["tools", "temperature"]);
+  assert.deepEqual((rich.extra.architecture as { input_modalities: string[] }).input_modalities, ["text", "image"]);
+  assert.deepEqual(rich.extra.public_metadata, { nested: ["kept"] });
+  assert.equal("provider_configuration" in rich.extra, false);
+  assert.equal(parseModel({ id: "legacy", input_cost_per_1k: 0 }).pricing?.inputCostPer1k, 0);
+  assert.throws(() => parseModel({ id: "x", supported_parameters: "tools" }), ProtocolError);
+});
+
+test("model info, rerank, and FIM use Core routes and validate results", async () => {
+  const paths: string[] = [];
+  const client = new GatewayClient(inferenceConfig(makeFetch(async (url) => {
+    paths.push(url.pathname);
+    if (url.pathname.endsWith("/model/info")) return Response.json(await fixture("model-info.json"));
+    if (url.pathname.endsWith("/rerank")) return Response.json(await fixture("rerank.json"));
+    if (url.pathname.endsWith("/fim/completions")) return Response.json(await fixture("fim.json"));
+    return Response.json({ error: { code: "not_found" } }, { status: 404 });
+  })));
+  const info = await client.getModelInfo();
+  const ranked = await client.rerank({ model: "cohere/rerank", query: "query", documents: ["first", "second"], topN: 2 });
+  const fim = await client.fimCompletion({ model: "mistral/codestral", prompt: "before", suffix: "after" });
+  client.close();
+  assert.equal(info.data[0]?.modelInfo.supportsFunctionCalling, true);
+  assert.equal(info.data[0]?.modelInfo.inputCostPerToken, 0.000001);
+  assert.equal(ranked.results[0]?.index, 1);
+  assert.equal(fim.choices instanceof Array, true);
+  assert.deepEqual(paths, ["/prefix/v1/model/info", "/prefix/v1/rerank", "/prefix/v1/fim/completions"]);
+  const malformed = new GatewayClient(inferenceConfig(makeFetch(() => Response.json({ results: [{ index: 0, relevance_score: "bad" }] }))));
+  await assert.rejects(malformed.rerank({ model: "cohere/rerank", query: "query", documents: ["doc"] }), ProtocolError);
+  malformed.close();
+});
+
+test("FIM SSE cancellation closes the response stream without replay", async () => {
+  let cancelled = false;
+  let calls = 0;
+  const fetch = makeFetch((_url, init) => {
+    calls += 1;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"x"}}]}\n\n')); },
+      cancel() { cancelled = true; },
+    });
+    assert.ok(init.signal);
+    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  });
+  const client = new GatewayClient(inferenceConfig(fetch));
+  const controller = new AbortController();
+  const stream = client.streamFIMCompletion({ model: "mistral/codestral", prompt: "x" }, { signal: controller.signal });
+  assert.equal((await stream.next()).done, false);
+  await stream.return(undefined);
+  client.close();
+  assert.equal(cancelled, true);
+  assert.equal(calls, 1);
 });
 
 test("concurrent Gateway clients keep credentials isolated and close safely", async () => {
@@ -278,6 +343,11 @@ test("MCP tools and resources preserve server scope and Core's wire shapes", asy
   });
   const client = new MCPClient(new MCPConfig({ baseURL: "https://gateway.example.test/prefix", tokenProvider: () => "runtime-token", fetch }));
   const tools = await client.toolsList("gh");
+  assert.equal(tools[0]?.title, "Search");
+  assert.equal(tools[0]?.outputSchema, undefined);
+  assert.deepEqual(tools[0]?.annotations, {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  });
   const called = await client.toolsCall("gh", "search", { query: "fixture" });
   const listed = await client.resourcesList("gh");
   const aggregate = await client.resourcesList();
@@ -299,6 +369,19 @@ test("MCP tools and resources preserve server scope and Core's wire shapes", asy
   assert.deepEqual(observed[3]?.body.params, {});
   assert.deepEqual(observed[4]?.body.params, { uri: "gh://readme", _server_slug: "gh" });
   assert.ok(observed.every((call) => call.authorization === "Bearer runtime-token"));
+});
+
+test("MCP annotation hints reject non-boolean values", async () => {
+  const client = new MCPClient(new MCPConfig({
+    baseURL: "https://gateway.example.test/prefix",
+    tokenProvider: () => "runtime-token",
+    fetch: makeFetch((_url, init) => {
+      const request = JSON.parse(String(init.body)) as { id: string };
+      return Response.json({ jsonrpc: "2.0", id: request.id, result: { tools: [{ name: "gh__search", annotations: { readOnlyHint: "yes" } }] } });
+    }),
+  }));
+  await assert.rejects(client.toolsList("gh"), ProtocolError);
+  client.close();
 });
 
 test("MCP HTTP 200 JSON-RPC policy and remote errors fail closed", async () => {

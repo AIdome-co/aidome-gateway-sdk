@@ -91,12 +91,25 @@ def _rpc_error(body: object, request_id: str) -> Any:
 
 
 @dataclass(frozen=True, slots=True)
+class MCPToolAnnotations:
+    """Untrusted MCP display hints. Never use these values for authorization."""
+
+    read_only_hint: bool | None = None
+    destructive_hint: bool | None = None
+    idempotent_hint: bool | None = None
+    open_world_hint: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class MCPTool:
     name: str
     server_slug: str
     description: str
     input_schema: dict[str, Any]
     extra: dict[str, Any]
+    title: str | None = None
+    output_schema: dict[str, Any] | None = None
+    annotations: MCPToolAnnotations | None = None
 
 
 class _Tools:
@@ -174,6 +187,29 @@ def _parse_tools(result: Any, slug: str) -> list[MCPTool]:
         description = item.get("description", "")
         if not isinstance(description, str):
             description = ""
+        title = item.get("title")
+        if title is not None and not isinstance(title, str):
+            raise ProtocolError("MCP tool title was invalid", code="invalid_tool")
+        output_schema = item.get("outputSchema", item.get("output_schema"))
+        if output_schema is not None and not isinstance(output_schema, dict):
+            raise ProtocolError("MCP tool output schema was invalid", code="invalid_tool")
+        raw_annotations = item.get("annotations")
+        annotations = None
+        if raw_annotations is not None:
+            if not isinstance(raw_annotations, dict):
+                raise ProtocolError("MCP tool annotations were invalid", code="invalid_tool")
+            hints: dict[str, bool | None] = {}
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                hint = raw_annotations.get(key)
+                if hint is not None and not isinstance(hint, bool):
+                    raise ProtocolError("MCP tool annotation hint was invalid", code="invalid_tool")
+                hints[key] = hint
+            annotations = MCPToolAnnotations(
+                read_only_hint=hints["readOnlyHint"],
+                destructive_hint=hints["destructiveHint"],
+                idempotent_hint=hints["idempotentHint"],
+                open_world_hint=hints["openWorldHint"],
+            )
         extra = {
             key: value
             for key, value in item.items()
@@ -184,6 +220,8 @@ def _parse_tools(result: Any, slug: str) -> list[MCPTool]:
                 "description",
                 "inputSchema",
                 "input_schema",
+                "outputSchema",
+                "output_schema",
                 "annotations",
                 "_origin",
             }
@@ -195,6 +233,9 @@ def _parse_tools(result: Any, slug: str) -> list[MCPTool]:
                 description=description,
                 input_schema=schema,
                 extra=extra,
+                title=title,
+                output_schema=output_schema,
+                annotations=annotations,
             )
         )
     return tools

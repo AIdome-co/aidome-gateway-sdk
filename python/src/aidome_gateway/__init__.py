@@ -26,16 +26,30 @@ from .inference import (
     async_openai_client,
     openai_client,
 )
-from .mcp import AsyncMCPAdminClient, AsyncMCPClient, MCPAdminClient, MCPClient, MCPTool
+from .mcp import (
+    AsyncMCPAdminClient,
+    AsyncMCPClient,
+    MCPAdminClient,
+    MCPClient,
+    MCPTool,
+    MCPToolAnnotations,
+)
 from .metadata import (
     GatewayMetadata,
     ReasoningMetadata,
     extract_gateway_metadata,
     extract_stream_metadata,
 )
-from .models import ModelInfo, ModelList
+from .models import (
+    ModelCatalog,
+    ModelCatalogEntry,
+    ModelInfo,
+    ModelInfoDetails,
+    ModelList,
+    ModelPricing,
+)
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.2.0.dev0"
 
 __all__ = [
     "AsyncGatewayClient",
@@ -55,8 +69,13 @@ __all__ = [
     "MCPConfig",
     "MCPRemoteError",
     "MCPTool",
+    "MCPToolAnnotations",
+    "ModelCatalog",
+    "ModelCatalogEntry",
     "ModelInfo",
+    "ModelInfoDetails",
     "ModelList",
+    "ModelPricing",
     "NotFoundError",
     "PolicyDeniedError",
     "ProtocolError",

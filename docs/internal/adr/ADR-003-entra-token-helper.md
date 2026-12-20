@@ -1,4 +1,4 @@
-# ADR-002: Ship the Entra token helper as a separate package in this repository
+# ADR-003: Ship the Entra token helper as a separate package in this repository
 
 - Status: Proposed
 - Date: 2026-12-20
