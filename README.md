@@ -75,7 +75,7 @@ The client adds typed rerank, FIM, FIM SSE and model-info helpers. MCP remains a
 
 ## Microsoft Entra ID sign-in (`aidome-token`)
 
-[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID account and prints a Gateway access token for coding tools and for a `token_provider`. It depends on MSAL and keeps an encrypted token cache, which the SDK itself never does. See [ADR-003](docs/adr/ADR-003-entra-token-helper.md).
+[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID, Google Workspace, Okta or Keycloak account and prints a Gateway token for coding tools and for a `token_provider`. Each run returns the cached token or renews it silently with the refresh token; a new browser sign-in is needed only when the identity provider ends the session ([When the token expires](token-helper/README.md#when-the-token-expires)). It keeps an encrypted token cache, which the SDK itself never does. See [ADR-003](docs/adr/ADR-003-entra-token-helper.md) and [ADR-004](docs/adr/ADR-004-oidc-token-helper.md).
 
 ## Current evidence and boundaries
 
