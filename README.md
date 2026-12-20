@@ -28,7 +28,7 @@ print(reply.choices[0].message.content)
 client.close()
 ```
 
-The sync and async OpenAI factories preserve the upstream client API. The Anthropic factories use Messages against the Gateway root and Bearer authentication. Retries are disabled for native inference clients. Python's OpenAI token callback is resolved for requests; Anthropic and the Node.js native clients snapshot the token when created.
+The sync and async OpenAI factories preserve the upstream client API. The Anthropic factories use Messages against the Gateway root and Bearer authentication. Retries are disabled for native inference clients. All factories resolve the credential from the configured token provider on every request, so long-lived clients pick up rotated tokens; the constructor value is only a bootstrap snapshot.
 
 ## Node.js
 

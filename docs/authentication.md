@@ -16,4 +16,4 @@ Keep credentials separate by role:
 
 Core source and real-auth tests reject Service, Workload, and Integration PATs on MCP routes. Use a Human PAT or a verified Keycloak JWT as supported by the installed deployment. A documentation example elsewhere names a Service PAT, but current scope code and tests take precedence. A client cannot locally prove a token's identity or scopes; Core remains authoritative and denial stays an error.
 
-Python's synchronous OpenAI client can call its token provider per request. Python Anthropic and both Node factories snapshot the credential when the client is constructed because the official client constructors accept a token value. Recreate those clients to rotate credentials.
+Every factory re-resolves the credential from its token provider on each request: the bounded transports (Python) and the gateway fetch wrapper (Node.js) set the Authorization header from the provider at dispatch time. Long-lived clients therefore pick up rotated tokens; the initial value passed to a native constructor is only a bootstrap snapshot.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Iterator
@@ -154,6 +155,8 @@ def _bounded_httpx2(config: GatewayConfig, *, asynchronous: bool, transport: Any
                 self.inner = transport or httpx2.AsyncHTTPTransport(verify=config.verify_tls)
 
             async def handle_async_request(self, request: Any) -> Any:
+                token = await asyncio.to_thread(resolve_token, config.token_provider)
+                request.headers["Authorization"] = f"Bearer {token}"
                 response = await self.inner.handle_async_request(request)
                 response = await _redacted_native_error_response_async(
                     response, request, limit, httpx2
@@ -203,6 +206,7 @@ def _bounded_httpx2(config: GatewayConfig, *, asynchronous: bool, transport: Any
             self.inner = transport or httpx2.HTTPTransport(verify=config.verify_tls)
 
         def handle_request(self, request: Any) -> Any:
+            request.headers["Authorization"] = f"Bearer {resolve_token(config.token_provider)}"
             response = self.inner.handle_request(request)
             response = _redacted_native_error_response(response, request, limit, httpx2)
             return httpx2.Response(
@@ -243,7 +247,7 @@ def openai_client(config: GatewayConfig, *, httpx_transport: Any = None) -> Any:
     except ImportError:
         raise ImportError("Install aidome-gateway-sdk[openai] to use openai_client") from None
     return OpenAI(
-        api_key=config.token_provider,
+        api_key=resolve_token(config.token_provider),
         base_url=config.base_url,
         timeout=config.timeout_seconds,
         max_retries=0,
@@ -258,11 +262,8 @@ def async_openai_client(config: GatewayConfig, *, httpx_transport: Any = None) -
     except ImportError:
         raise ImportError("Install aidome-gateway-sdk[openai] to use async_openai_client") from None
 
-    async def token_provider() -> str:
-        return resolve_token(config.token_provider)
-
     return AsyncOpenAI(
-        api_key=token_provider,
+        api_key=resolve_token(config.token_provider),
         base_url=config.base_url,
         timeout=config.timeout_seconds,
         max_retries=0,
@@ -289,7 +290,7 @@ def anthropic_client(config: GatewayConfig, *, httpx_transport: Any = None) -> A
 
 
 def async_anthropic_client(config: GatewayConfig, *, httpx_transport: Any = None) -> Any:
-    """Construct the official async Anthropic client; token is snapshotted at creation."""
+    """Construct the official async Anthropic client; token is refreshed per request."""
     try:
         from anthropic import AsyncAnthropic
     except ImportError:

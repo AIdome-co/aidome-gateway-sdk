@@ -590,3 +590,34 @@ test("explicit MCP cancellation aborts one in-flight POST and releases the clien
   client.close();
   await assert.rejects(client.toolsList("gh"), TransportError);
 });
+
+test("native clients refresh the token per request and resolve it exactly once per request", async () => {
+  const seen: string[] = [];
+  let current = "t1";
+  let resolutions = 0;
+  const provider = (): string => {
+    resolutions += 1;
+    return current;
+  };
+  const anthropicFetch = makeFetch((_url, init) => {
+    seen.push(new Headers(init.headers).get("authorization") ?? "");
+    return Response.json({ id: "msg_fixture", type: "message", role: "assistant", model: "claude-fixture", content: [], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const anthropic = createAnthropicClient(new GatewayConfig({ baseURL: "https://gateway.example.test/v1", tokenProvider: provider, fetch: anthropicFetch }));
+  await anthropic.messages.create({ model: "claude-fixture", max_tokens: 2, messages: [{ role: "user", content: "fixture" }] });
+  assert.deepEqual(seen, ["Bearer t1"]);
+  current = "t2";
+  await anthropic.messages.create({ model: "claude-fixture", max_tokens: 2, messages: [{ role: "user", content: "fixture" }] });
+  assert.deepEqual(seen, ["Bearer t1", "Bearer t2"]);
+  assert.equal(resolutions, 3); // one bootstrap snapshot + one per request
+
+  const before = resolutions;
+  const gateway = new GatewayClient(new GatewayConfig({
+    baseURL: "https://gateway.example.test/v1",
+    tokenProvider: provider,
+    fetch: makeFetch(() => Response.json({ object: "list", data: [] })),
+  }));
+  await gateway.listModels();
+  gateway.close();
+  assert.equal(resolutions, before + 1); // direct transport resolves once per request
+});
