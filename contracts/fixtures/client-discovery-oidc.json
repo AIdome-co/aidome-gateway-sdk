@@ -1,0 +1,24 @@
+{
+  "api_base": "https://gateway.example.test",
+  "gateway_auth": {
+    "protected_resource_metadata": "https://gateway.example.test/.well-known/oauth-protected-resource",
+    "oidc": [
+      {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "client_id": "123456789012-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6.apps.googleusercontent.com"
+      },
+      {
+        "provider": "okta",
+        "issuer": "https://corp.okta.example.test/oauth2/aus1a2b3c4d5e6f7g8h9",
+        "client_id": "0oa1b2c3d4e5f6g7h8i9"
+      },
+      {
+        "provider": "keycloak",
+        "issuer": "https://sso.example.test/realms/corp",
+        "client_id": "aidome-gateway-cli",
+        "scopes": ["openid", "aidome-gateway"]
+      }
+    ]
+  }
+}

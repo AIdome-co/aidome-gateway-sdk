@@ -1,0 +1,416 @@
+"""Google Workspace, Okta and Keycloak sign-in through ``gateway_auth.oidc``."""
+
+import base64
+import io
+import json
+import urllib.error
+from urllib.parse import parse_qs
+
+import pytest
+
+from aidome_token import cli, oidc
+
+SERVER = "https://aidome.example.com"
+CLIENT = "aidome-gateway-cli"
+GOOGLE = "https://accounts.google.com"
+OKTA = "https://corp.okta.example.com/oauth2/aus1a2b3c4d5e6f7g8h9"
+KEYCLOAK = "https://sso.example.com/realms/corp"
+NOW = 1_800_000_000
+
+
+def jwt(exp):
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).rstrip(b"=")
+    return f"eyJhbGciOiJSUzI1NiJ9.{payload.decode()}.c2ln"
+
+
+def entry(provider, issuer, **overrides):
+    item = {"provider": provider, "issuer": issuer, "client_id": CLIENT}
+    item.update(overrides)
+    return item
+
+
+def discovery(*entries, entra=()):
+    auth = {"protected_resource_metadata": f"{SERVER}/.well-known/oauth-protected-resource"}
+    if entra:
+        auth["entra"] = list(entra)
+    if entries:
+        auth["oidc"] = list(entries)
+    return {"api_base": SERVER, "gateway_auth": auth}
+
+
+def metadata(issuer, **overrides):
+    meta = {
+        "issuer": issuer,
+        "device_authorization_endpoint": f"{issuer}/device",
+        "token_endpoint": f"{issuer}/token",
+    }
+    meta.update(overrides)
+    return meta
+
+
+class Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class Idp:
+    """The AIdome server and one identity provider, answering from queues."""
+
+    def __init__(self, doc, issuer, meta=None):
+        self.routes = {
+            f"{SERVER}/.well-known/aidome-client.json": [doc],
+            f"{issuer}/.well-known/openid-configuration": [meta or metadata(issuer)],
+            f"{issuer}/device": [
+                {
+                    "device_code": "dev-123",
+                    "user_code": "WDJB-MJHT",
+                    "verification_uri": "https://idp.example.com/activate",
+                    "expires_in": 600,
+                    "interval": 5,
+                }
+            ],
+            f"{issuer}/token": [],
+        }
+        self.calls = []  # (url, form)
+
+    def token(self, *bodies):
+        self.routes[next(u for u in self.routes if u.endswith("/token"))].extend(bodies)
+
+    def __call__(self, request, timeout):
+        form = parse_qs(request.data.decode()) if request.data else None
+        form = {k: v[0] for k, v in (form or {}).items()}
+        self.calls.append((request.full_url, form))
+        queue = self.routes[request.full_url]
+        body = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(body, dict) and "error" in body and request.full_url.endswith("/token"):
+            raise urllib.error.HTTPError(
+                request.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(body).encode())
+            )
+        return Response(json.dumps(body).encode())
+
+    def posts(self, suffix):
+        return [form for url, form in self.calls if url.endswith(suffix)]
+
+
+class Persistence:
+    def __init__(self, text="{}"):
+        self.text = text
+
+    def load(self):
+        return self.text
+
+    def save(self, text):
+        self.text = text
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert len(self.sleeps) < 50, "kept polling past the device code's expiry"
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def run(argv, idp, store=None, clock=None):
+    clock = clock or Clock()
+    store = store or oidc.TokenStore(Persistence())
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["--server", SERVER, *argv],
+        opener=idp,
+        oidc_store=store,
+        sleep=clock.sleep,
+        stdout=out,
+        stderr=err,
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = Clock()
+    monkeypatch.setattr(oidc.time, "time", c)
+    return c
+
+
+def test_keycloak_signs_in_with_a_device_code_and_prints_the_access_token(clock):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+    idp.token(
+        {"error": "authorization_pending"},
+        {"access_token": jwt(NOW + 300), "refresh_token": "rt-1", "expires_in": 300},
+    )
+
+    code, out, err = run(["--format", "raw"], idp, clock=clock)
+
+    assert code == 0, err
+    assert out == jwt(NOW + 300)
+    assert "https://idp.example.com/activate" in err and "WDJB-MJHT" in err
+    assert idp.posts("/device") == [{"client_id": CLIENT, "scope": "openid"}]
+    assert idp.posts("/token")[-1] == {
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "device_code": "dev-123",
+        "client_id": CLIENT,
+    }
+    assert clock.sleeps == [5, 5]
+
+
+def test_okta_asks_for_a_refresh_token_and_slows_down_when_told(clock):
+    idp = Idp(discovery(entry("okta", OKTA)), OKTA)
+    idp.token({"error": "slow_down"}, {"access_token": "eyJ.okta", "expires_in": 3600})
+
+    code, out, _err = run(["--format", "json"], idp, clock=clock)
+
+    assert code == 0
+    body = json.loads(out)
+    assert body == {
+        "access_token": "eyJ.okta",
+        "token_type": "Bearer",
+        "expires_on": NOW + 15 + 3600,
+    }
+    assert idp.posts("/device")[0]["scope"] == "openid profile offline_access"
+    assert clock.sleeps == [5, 10]
+
+
+def test_google_sends_its_id_token_and_the_client_secret_from_the_environment(clock, monkeypatch):
+    monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "s3cret-from-env")
+    idp = Idp(discovery(entry("google", GOOGLE)), GOOGLE)
+    device = idp.routes[f"{GOOGLE}/device"][0]
+    device["verification_url"] = device.pop("verification_uri")  # Google's name for it
+    idp.token({"access_token": "ya29.opaque", "id_token": jwt(NOW + 3600), "expires_in": 3599})
+
+    code, out, err = run(["--format", "raw"], idp, clock=clock)
+
+    assert code == 0, err
+    assert out == jwt(NOW + 3600)
+    assert "https://idp.example.com/activate" in err
+    assert idp.posts("/device") == [{"client_id": CLIENT, "scope": "openid email profile"}]
+    assert idp.posts("/token")[0]["client_secret"] == "s3cret-from-env"
+    assert "s3cret" not in out + err
+
+
+def test_the_expiry_of_an_id_token_is_its_own_not_the_access_token_s(clock, monkeypatch):
+    monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "s")
+    idp = Idp(discovery(entry("google", GOOGLE)), GOOGLE)
+    idp.token({"access_token": "ya29.opaque", "id_token": jwt(NOW + 1800), "expires_in": 3599})
+
+    code, out, _err = run(["--format", "json"], idp, clock=clock)
+
+    assert code == 0
+    assert json.loads(out)["expires_on"] == NOW + 1800
+
+
+def test_google_without_a_client_secret_says_how_to_give_one(clock, monkeypatch):
+    monkeypatch.delenv(oidc.CLIENT_SECRET_ENV, raising=False)
+    idp = Idp(discovery(entry("google", GOOGLE)), GOOGLE)
+
+    code, out, err = run([], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert oidc.CLIENT_SECRET_ENV in err
+    assert idp.posts("/device") == []
+
+
+def test_a_cached_token_is_reused_until_shortly_before_it_expires(clock):
+    store = oidc.TokenStore(Persistence())
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+    idp.token({"access_token": "eyJ.first", "refresh_token": "rt-1", "expires_in": 300})
+    assert run([], idp, store, clock)[:2] == (0, "eyJ.first")
+    calls = len(idp.calls)
+
+    clock.now += 200
+    assert run([], idp, store, clock)[:2] == (0, "eyJ.first")
+    assert [u for u, _ in idp.calls[calls:]] == [f"{SERVER}/.well-known/aidome-client.json"]
+
+    clock.now += 60  # inside the renewal margin
+    idp.routes[f"{KEYCLOAK}/token"].clear()
+    idp.token({"access_token": "eyJ.refreshed", "expires_in": 300})
+    code, out, err = run([], idp, store, clock)
+
+    assert (code, out, err) == (0, "eyJ.refreshed", "")
+    assert idp.posts("/token")[-1] == {
+        "grant_type": "refresh_token",
+        "refresh_token": "rt-1",
+        "client_id": CLIENT,
+    }
+    assert (
+        oidc.TokenStore(store._persistence).get(f"{KEYCLOAK}|{CLIENT}")["refresh_token"] == "rt-1"
+    )
+
+
+def test_an_ended_session_falls_back_to_a_device_code(clock):
+    store = oidc.TokenStore(Persistence())
+    store.put(
+        f"{KEYCLOAK}|{CLIENT}", {"token": "old", "expires_on": NOW - 1, "refresh_token": "rt"}
+    )
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+    idp.token({"error": "invalid_grant"}, {"access_token": "eyJ.new", "expires_in": 300})
+
+    code, out, err = run([], idp, store, clock)
+
+    assert (code, out) == (0, "eyJ.new")
+    assert "WDJB-MJHT" in err
+    assert [f["grant_type"] for f in idp.posts("/token")] == [
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:device_code",
+    ]
+
+
+def test_a_refresh_without_an_id_token_signs_in_again_for_google(clock, monkeypatch):
+    monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "s")
+    store = oidc.TokenStore(Persistence())
+    store.put(f"{GOOGLE}|{CLIENT}", {"token": "old", "expires_on": NOW - 1, "refresh_token": "rt"})
+    idp = Idp(discovery(entry("google", GOOGLE)), GOOGLE)
+    idp.token(
+        {"access_token": "ya29.only", "expires_in": 3599},
+        {"id_token": "eyJ.id", "expires_in": 3599},
+    )
+
+    code, out, _err = run([], idp, store, clock)
+
+    assert (code, out) == (0, "eyJ.id")
+
+
+def test_logout_forgets_only_that_issuer_and_client(clock):
+    store = oidc.TokenStore(Persistence())
+    store.put(f"{KEYCLOAK}|{CLIENT}", {"token": "a", "expires_on": NOW + 999})
+    store.put(f"{OKTA}|{CLIENT}", {"token": "b", "expires_on": NOW + 999})
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+
+    code, out, _err = run(["--logout"], idp, store, clock)
+
+    assert (code, out) == (0, "")
+    assert store.get(f"{KEYCLOAK}|{CLIENT}") == {}
+    assert store.get(f"{OKTA}|{CLIENT}")["token"] == "b"
+    assert len(idp.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "provider, issuer, why",
+    [
+        ("google", "https://accounts.google.example.com", "is not https://accounts.google.com"),
+        ("okta", "https://corp.okta.example.com", "org authorization server"),
+        ("okta", "https://corp.okta.example.com/oauth2/", "org authorization server"),
+        ("keycloak", "https://sso.example.com/auth", "not a Keycloak realm"),
+        ("oidc", "http://sso.example.com", "not an https URL"),
+        ("saml", "https://sso.example.com", "unknown provider"),
+    ],
+)
+def test_an_issuer_that_cannot_be_that_provider_is_refused(clock, provider, issuer, why):
+    idp = Idp(discovery(entry(provider, issuer)), issuer)
+
+    code, out, err = run([], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert why in err
+    assert len(idp.calls) == 1
+
+
+def test_configuration_for_another_issuer_is_refused(clock):
+    idp = Idp(
+        discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, metadata("https://evil.example.com")
+    )
+
+    code, _out, err = run([], idp, clock=clock)
+
+    assert code == 1
+    assert "another issuer" in err
+    assert idp.posts("/device") == []
+
+
+def test_an_issuer_without_the_device_grant_says_what_to_enable(clock):
+    meta = metadata(KEYCLOAK)
+    del meta["device_authorization_endpoint"]
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, meta)
+
+    code, _out, err = run([], idp, clock=clock)
+
+    assert code == 1
+    assert "device authorization grant" in err
+
+
+def test_an_endpoint_that_is_not_https_is_refused(clock):
+    meta = metadata(KEYCLOAK, token_endpoint="http://sso.example.com/realms/corp/token")
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, meta)
+
+    code, _out, err = run([], idp, clock=clock)
+
+    assert code == 1
+    assert "token_endpoint is missing or not https" in err
+    assert idp.posts("/device") == []
+
+
+def test_a_denied_sign_in_prints_no_token(clock):
+    idp = Idp(discovery(entry("okta", OKTA)), OKTA)
+    idp.token({"error": "access_denied", "error_description": "The user denied the request."})
+
+    code, out, err = run([], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert "Sign-in failed" in err and "denied" in err
+
+
+def test_an_expired_device_code_stops_polling(clock):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+    idp.routes[f"{KEYCLOAK}/device"][0]["expires_in"] = 12
+    idp.token({"error": "authorization_pending"})
+
+    code, out, err = run([], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert "expired" in err
+    assert clock.sleeps == [5, 5, 5]
+
+
+def test_entra_and_oidc_targets_are_chosen_between_by_issuer(clock):
+    entra = {
+        "issuer": "https://login.microsoftonline.com/3c8e5a1d-4b2f-4e6a-9d7c-1f0b2a3e4d5c/v2.0",
+        "tenant_id": "3c8e5a1d-4b2f-4e6a-9d7c-1f0b2a3e4d5c",
+        "client_id": "6e1f4c2a-0b5d-4e8f-9a3c-7d2b1e0f9c8a",
+        "scopes": ["6e1f4c2a-0b5d-4e8f-9a3c-7d2b1e0f9c8a/.default"],
+    }
+    doc = discovery(entry("keycloak", KEYCLOAK), entra=[entra])
+    idp = Idp(doc, KEYCLOAK)
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+
+    code, _out, err = run([], idp, clock=clock)
+    assert code == 1
+    assert "--issuer" in err and "(keycloak," in err and "(entra," in err
+
+    code, out, _err = run(["--issuer", KEYCLOAK + "/"], idp, clock=clock)
+    assert (code, out) == (0, "eyJ.kc")
+
+
+def test_a_target_without_a_client_takes_it_from_the_command_line(clock):
+    item = entry("keycloak", KEYCLOAK)
+    del item["client_id"]
+    idp = Idp(discovery(item), KEYCLOAK)
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+
+    code, _out, err = run([], idp, clock=clock)
+    assert code == 1 and "--client-id" in err
+
+    code, out, _err = run(["--client-id", "my-cli"], idp, clock=clock)
+    assert (code, out) == (0, "eyJ.kc")
+    assert idp.posts("/device")[-1]["client_id"] == "my-cli"
+
+
+def test_scopes_from_the_server_replace_the_defaults(clock):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK, scopes=["openid", "aidome-gateway"])), KEYCLOAK)
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+
+    assert run([], idp, clock=clock)[0] == 0
+    assert idp.posts("/device")[0]["scope"] == "openid aidome-gateway"
+
+
+def test_an_unreadable_cache_is_treated_as_empty():
+    assert oidc.TokenStore(Persistence("not json")).get("x") == {}
+    assert oidc.TokenStore(Persistence("[1]")).get("x") == {}
