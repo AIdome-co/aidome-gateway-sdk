@@ -107,6 +107,15 @@ profiles:
     fixture_status: fixture_pass
     live_status: blocked
     notes: Read only; Core enforces authentication, administrator role, and organization scope.
+  - operation: client discovery, Entra sign-in target (aidome-token)
+    language: python
+    method: GET
+    path: /.well-known/aidome-client.json
+    credential: none (public discovery document)
+    source_status: blocked
+    fixture_status: fixture_pass
+    live_status: blocked
+    notes: The gateway_auth.entra block is in review in Core (AIdome-co/aidome-core#3990) and not on the pinned Core main; fixture client-discovery-entra.json; separate aidome-token package.
   - operation: decision, rerank, vector stores
     language: none
     method: none

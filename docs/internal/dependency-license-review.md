@@ -24,9 +24,21 @@ The Node SBOM contains nine runtime components and SPDX identifiers from `packag
 | `@babel/runtime==7.29.20`, `@stablelib/base64==1.0.1`, `json-schema-to-ts==3.1.1`, `standardwebhooks==1.3.0`, `ts-algebra==2.0.0` | MIT |
 | `fast-sha256==1.3.0` | Unlicense |
 
+The `aidome-token` helper ([SBOM](../../sbom/token-helper.cdx.json)) is a separate package with its own lockfile. Its runtime graph has 12 components; licenses were read from the installed package metadata:
+
+| `aidome-token` runtime component(s) | Declared license metadata |
+|---|---|
+| `msal==1.40.0`, `msal-extensions==1.3.1`, `pyjwt==2.15.1`, `charset-normalizer==3.5.3`, `urllib3==2.8.1` | MIT |
+| `cffi==2.1.1` | MIT-0 |
+| `requests==2.34.2` | Apache-2.0 |
+| `cryptography==51.0.1` | Apache-2.0 OR BSD-3-Clause |
+| `idna==3.22`, `pycparser==3.11` (Python 3.10) / `pycparser==3.12` (later) | BSD-3-Clause |
+| `certifi==2026.11.20` | MPL-2.0 |
+| `typing-extensions==4.16.0` | PSF-2.0 |
+
 ## Review status
 
-- No GPL, AGPL, SSPL, or network-copyleft license appears in either locked runtime graph. Python's runtime graph includes MPL-2.0; the Node graph includes Unlicense. Confirm applicable attribution and redistribution obligations with AIdome's legal/IP reviewer before publication.
+- No GPL, AGPL, SSPL, or network-copyleft license appears in any of the three locked runtime graphs (SDK Python, SDK Node, `aidome-token`). Python's runtime graph includes MPL-2.0; the Node graph includes Unlicense. Confirm applicable attribution and redistribution obligations with AIdome's legal/IP reviewer before publication.
 - Development tools are in the Python `dev` dependency group and Node `devDependencies`; both are excluded from runtime SBOMs and end-user install extras.
 - No third-party source is copied into this repository. Package smoke checks inspect wheel and npm tarball contents; each includes the unmodified Apache-2.0 license and the project notice.
 - The SDK repository and npm package remain private/local candidates. Package-name rights, IP approval, security sign-off, and final dependency-license approval remain open release gates.

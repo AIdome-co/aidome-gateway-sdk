@@ -12,6 +12,7 @@ dist/
 node_modules/
 .package-smoke.*/
 python/.pip-audit-cache/
+token-helper/.pip-audit-cache/
 .coverage
 coverage/
 *.tgz

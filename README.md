@@ -73,6 +73,10 @@ mcp.close()
 
 The MCP API is limited to tools/list, tools/call, resources/list, and resources/read through Core's authorized proxy. It never connects directly to upstream MCP servers or automatically executes discovered tools. The helper sends stateless JSON-RPC requests and does not negotiate Streamable HTTP sessions; deployments that require a session need an official MCP transport integration and separate qualification. See [MCP limitations](docs/mcp.md).
 
+## Microsoft Entra ID sign-in (`aidome-token`)
+
+[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID account and prints a Gateway access token for coding tools and for a `token_provider`. It depends on MSAL and keeps an encrypted token cache, which the SDK itself never does. See [ADR-002](docs/internal/adr/ADR-002-entra-token-helper.md).
+
 ## Current evidence and boundaries
 
 Source inspection pins the implementation to the Core and docs default-branch commits in the private engineering evidence ledger. Deterministic fixtures cover the local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
@@ -84,5 +88,6 @@ Source inspection pins the implementation to the Core and docs default-branch co
 | MCP Streamable HTTP session transport | Core handshake confirmed; SDK adapter not implemented |
 | Files, batches, media, completions, videos | Routes exist; this SDK does not claim feature/provider qualification |
 | Decision, rerank, governed vector stores | Not exposed; source/Jira prerequisites remain unqualified |
+| Entra sign-in target in client discovery (`aidome-token`) | Fixture tests; Core change in review; live Entra qualification blocked |
 
 See [compatibility](docs/compatibility.md), [security notes](docs/security.md), [errors](docs/errors.md), and [contributing](CONTRIBUTING.md). This prerelease is not a product entitlement and does not provide an AIdome Gateway.
