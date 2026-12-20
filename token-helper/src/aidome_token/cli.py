@@ -1,13 +1,15 @@
-"""Sign in to the AIdome AI Gateway with Microsoft Entra ID.
+"""Sign in to the AIdome AI Gateway with your company's identity provider.
 
-``aidome-token --server https://<your-aidome-server> --format raw`` prints an
-Entra access token for the gateway on stdout and nothing else, so a tool can
-read it as its API key. Sign-in prompts go to stderr.
+``aidome-token --server https://<your-aidome-server> --format raw`` prints a
+token for the gateway on stdout and nothing else, so a tool can read it as its
+API key. Sign-in prompts go to stderr.
 
 The server's public discovery document (``/.well-known/aidome-client.json``)
-names the tenant, the client to sign in as and the scope. The first run signs
-in with a device code; later runs refresh silently from the token cache until
-the Entra session ends.
+names the identity providers it trusts, the client to sign in as and the
+scopes. Microsoft Entra ID signs in through MSAL (``gateway_auth.entra``);
+Google Workspace, Okta and Keycloak through a standard device-code flow
+(``gateway_auth.oidc``, see ``oidc``). The first run signs in with a device
+code; later runs reuse or refresh the cached sign-in until the session ends.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, TextIO
 from urllib.parse import urlparse
+
+from aidome_token import oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 CACHE_FILE_NAME = "msal_token_cache.bin"
@@ -77,24 +81,31 @@ def fetch_discovery(base: str, opener: Callable[..., Any]) -> dict[str, Any]:
 
 def _describe(entry: dict[str, Any]) -> str:
     client = entry.get("client_id") or ", ".join(entry.get("scopes") or []) or "?"
-    return f"{entry.get('issuer')}  (client {client})"
+    return f"{entry.get('issuer')}  ({entry.get('provider')}, client {client})"
+
+
+def _targets(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every sign-in target, each tagged with its ``provider``."""
+    auth = (doc or {}).get("gateway_auth") or {}
+    entra = [dict(e, provider="entra") for e in auth.get("entra") or [] if isinstance(e, dict)]
+    others = [e for e in auth.get("oidc") or [] if isinstance(e, dict)]
+    return entra + others
 
 
 def select_target(
     base: str, doc: dict[str, Any], issuer: str | None, client_id: str | None = None
 ) -> dict[str, Any]:
-    entries = ((doc or {}).get("gateway_auth") or {}).get("entra") or []
-    entries = [e for e in entries if isinstance(e, dict)]
+    entries = _targets(doc)
     if not entries:
         raise SignInError(
-            f"{base} does not offer Microsoft Entra ID sign-in. Ask your AIdome "
-            "admin to add an Entra ID trusted issuer, or use a personal access token."
+            f"{base} does not offer single sign-on for the gateway. Ask your AIdome "
+            "admin to add a trusted issuer, or use a personal access token."
         )
     if issuer:
         wanted = issuer.strip().rstrip("/")
         entries = [e for e in entries if str(e.get("issuer", "")).rstrip("/") == wanted]
         if not entries:
-            raise SignInError(f"{base} offers no Entra sign-in for issuer {issuer}.")
+            raise SignInError(f"{base} offers no sign-in for issuer {issuer}.")
     if client_id:
         wanted_client = client_id.strip().lower()
         same_client = [e for e in entries if str(e.get("client_id") or "").lower() == wanted_client]
@@ -103,7 +114,7 @@ def select_target(
     if len(entries) > 1:
         listed = "\n  ".join(_describe(e) for e in entries)
         raise SignInError(
-            f"{base} offers several Entra sign-in targets; choose one with --issuer "
+            f"{base} offers several sign-in targets; choose one with --issuer "
             f"and, when an issuer lists several apps, --client-id:\n  {listed}"
         )
     target: dict[str, Any] = entries[0]
@@ -167,17 +178,26 @@ def acquire(
     return result
 
 
-def default_cache_path() -> str:
+def default_cache_path(name: str = CACHE_FILE_NAME) -> str:
     if sys.platform.startswith("win"):
         root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     else:
         root = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(root, "aidome-token", CACHE_FILE_NAME)
+    return os.path.join(root, "aidome-token", name)
 
 
 def build_token_cache(path: str, stderr: TextIO, extensions: Any = None) -> Any:
     """An encrypted MSAL cache (Keychain, DPAPI, libsecret), or an owner-only
     file where no keyring is available (headless Linux)."""
+    if extensions is None:
+        import msal_extensions
+
+        extensions = msal_extensions
+    return extensions.PersistedTokenCache(build_persistence(path, stderr, extensions))
+
+
+def build_persistence(path: str, stderr: TextIO, extensions: Any = None) -> Any:
+    """Encrypted storage at ``path``, or an owner-only file without a keyring."""
     if extensions is None:
         import msal_extensions
 
@@ -200,7 +220,7 @@ def build_token_cache(path: str, stderr: TextIO, extensions: Any = None) -> Any:
         if not os.path.exists(path):
             persistence.save("{}")
         os.chmod(path, 0o600)
-    return extensions.PersistedTokenCache(persistence)
+    return persistence
 
 
 AppFactory = Callable[[str, str], Any]
@@ -223,7 +243,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aidome-token",
         description=(
-            "Sign in to the AIdome AI Gateway with Microsoft Entra ID and print an access token."
+            "Sign in to the AIdome AI Gateway with Microsoft Entra ID, Google Workspace, "
+            "Okta or Keycloak and print a token for it."
         ),
     )
     parser.add_argument(
@@ -237,14 +258,14 @@ def _parser() -> argparse.ArgumentParser:
         default="raw",
         help="raw: the token alone (default); json: token, type and expiry.",
     )
-    parser.add_argument("--issuer", help="The Entra issuer to use when the server offers several.")
+    parser.add_argument("--issuer", help="The issuer to use when the server offers several.")
     parser.add_argument(
         "--client-id", help="The app (client) ID to sign in as, if the server names none."
     )
-    parser.add_argument("--username", help="The cached account to use when you have several.")
     parser.add_argument(
-        "--logout", action="store_true", help="Forget this tenant's cached sign-in."
+        "--username", help="Entra ID: the cached account to use when you have several."
     )
+    parser.add_argument("--logout", action="store_true", help="Forget the cached sign-in.")
     return parser
 
 
@@ -253,6 +274,8 @@ def main(
     *,
     opener: Callable[..., Any] | None = None,
     app_factory: AppFactory | None = None,
+    oidc_store: oidc.TokenStore | None = None,
+    sleep: Callable[[float], None] = time.sleep,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
@@ -265,13 +288,15 @@ def main(
         base = _server_base(args.server)
         doc = fetch_discovery(base, opener or urllib.request.urlopen)
         target = select_target(base, doc, args.issuer, args.client_id)
-        authority = authority_for(target)
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:
             raise SignInError(
                 f"{base} does not name the app to sign in as. Pass --client-id with "
                 "the application (client) ID your AIdome admin gives you."
             )
+        if target["provider"] != "entra":
+            return _sign_in_oidc(target, client_id, args, opener, oidc_store, sleep, stdout, stderr)
+        authority = authority_for(target)
         scopes = [s for s in target.get("scopes") or [] if isinstance(s, str) and s]
         if not scopes:
             raise SignInError(f"{base} names no scope to request.")
@@ -288,21 +313,50 @@ def main(
         print(f"aidome-token: {exc}", file=stderr)
         return 1
 
-    if args.format == "json":
-        expires_on = int(time.time()) + int(result.get("expires_in") or 0)
-        json.dump(
-            {
-                "access_token": result["access_token"],
-                "token_type": "Bearer",
-                "expires_on": expires_on,
-            },
-            stdout,
-        )
+    expires_on = int(time.time()) + int(result.get("expires_in") or 0)
+    return _print(result["access_token"], expires_on, args.format, stdout)
+
+
+def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:
+    if fmt == "json":
+        json.dump({"access_token": token, "token_type": "Bearer", "expires_on": expires_on}, stdout)
         stdout.write("\n")
     else:
-        stdout.write(result["access_token"])
+        stdout.write(token)
     stdout.flush()
     return 0
+
+
+def _sign_in_oidc(
+    target: dict[str, Any],
+    client_id: str,
+    args: argparse.Namespace,
+    opener: Callable[..., Any] | None,
+    store: oidc.TokenStore | None,
+    sleep: Callable[[float], None],
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    try:
+        if store is None:
+            path = default_cache_path(oidc.CACHE_FILE_NAME)
+            store = oidc.TokenStore(build_persistence(path, stderr))
+        result = oidc.sign_in(
+            target,
+            client_id,
+            opener=opener or urllib.request.urlopen,
+            store=store,
+            stderr=stderr,
+            client_secret=os.environ.get(oidc.CLIENT_SECRET_ENV) or None,
+            logout=args.logout,
+            sleep=sleep,
+        )
+    except oidc.OIDCError as exc:
+        print(f"aidome-token: {exc}", file=stderr)
+        return 1
+    if result is None:
+        return 0
+    return _print(result["token"], result["expires_on"], args.format, stdout)
 
 
 if __name__ == "__main__":

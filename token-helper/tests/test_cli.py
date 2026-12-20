@@ -166,12 +166,12 @@ def test_an_expired_session_falls_back_to_a_device_code_sign_in():
     assert FakeApp.instances[0].device_flows == 1
 
 
-def test_a_server_without_entra_sign_in_says_so():
+def test_a_server_without_single_sign_on_says_so():
     code, out, err, _ = run(["--server", SERVER], discovery())
 
     assert code == 1
     assert out == ""
-    assert "does not offer Microsoft Entra ID sign-in" in err
+    assert "does not offer single sign-on" in err
 
 
 def test_a_target_without_a_client_needs_one_on_the_command_line():

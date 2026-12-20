@@ -3,8 +3,11 @@
 import io
 import json
 from pathlib import Path
+from urllib.parse import parse_qs
 
-from aidome_token import cli
+import pytest
+
+from aidome_token import cli, oidc
 
 FIXTURE = (
     Path(__file__).resolve().parents[2] / "contracts" / "fixtures" / "client-discovery-entra.json"
@@ -70,3 +73,66 @@ def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
     assert apps[0].client_id == CLIENT
     assert apps[0].authority == f"https://login.microsoftonline.com/{TENANT}"
     assert apps[0].device_scopes == [f"{CLIENT}/.default"]
+
+
+OIDC_FIXTURE = FIXTURE.with_name("client-discovery-oidc.json")
+
+
+@pytest.mark.parametrize(
+    "provider, scope, kind",
+    [
+        ("google", "openid email profile", "id_token"),
+        ("okta", "openid profile offline_access", "access_token"),
+        ("keycloak", "openid aidome-gateway", "access_token"),
+    ],
+)
+def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(provider, scope, kind, monkeypatch):
+    monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "fixture-secret")
+    body = OIDC_FIXTURE.read_bytes()
+    doc = json.loads(body)
+    target = next(e for e in doc["gateway_auth"]["oidc"] if e["provider"] == provider)
+    issuer = target["issuer"]
+    posts = []
+
+    def opener(request, timeout):
+        url = request.full_url
+        if url.endswith("/.well-known/aidome-client.json"):
+            return _Response(body)
+        if url == issuer + "/.well-known/openid-configuration":
+            meta = {
+                "issuer": issuer,
+                "device_authorization_endpoint": "https://idp.example.test/device",
+                "token_endpoint": "https://idp.example.test/token",
+            }
+            return _Response(json.dumps(meta).encode())
+        posts.append((url, parse_qs(request.data.decode())))
+        if url.endswith("/device"):
+            answer = {"device_code": "d", "user_code": "U", "verification_uri": "https://x.test"}
+        else:
+            answer = {kind: "eyJ.fixture", "expires_in": 3599}
+        return _Response(json.dumps(answer).encode())
+
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["--server", doc["api_base"], "--issuer", issuer],
+        opener=opener,
+        oidc_store=oidc.TokenStore(_Persistence()),
+        sleep=lambda _seconds: None,
+        stdout=out,
+        stderr=err,
+    )
+
+    assert code == 0, err.getvalue()
+    assert out.getvalue() == "eyJ.fixture"
+    assert posts[0][1] == {"client_id": [target["client_id"]], "scope": [scope]}
+    assert posts[1][1]["client_id"] == [target["client_id"]]
+
+
+class _Persistence:
+    text = "{}"
+
+    def load(self):
+        return self.text
+
+    def save(self, text):
+        self.text = text
