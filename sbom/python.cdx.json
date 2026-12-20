@@ -14,9 +14,9 @@
     ],
     "component": {
       "type": "library",
-      "bom-ref": "aidome-gateway-sdk-1@0.1.0.dev0",
+      "bom-ref": "aidome-gateway-sdk-1@0.2.0.dev0",
       "name": "aidome-gateway-sdk",
-      "version": "0.1.0.dev0",
+      "version": "0.2.0.dev0",
       "properties": [
         {
           "name": "uv:package:is_project_root",
@@ -2926,7 +2926,7 @@
   ],
   "dependencies": [
     {
-      "ref": "aidome-gateway-sdk-1@0.1.0.dev0",
+      "ref": "aidome-gateway-sdk-1@0.2.0.dev0",
       "dependsOn": [
         "anthropic-3@2.22.0",
         "httpx-10@0.29.0",

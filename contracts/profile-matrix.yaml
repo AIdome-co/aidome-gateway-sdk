@@ -1,127 +1,101 @@
-schema_version: 1
-sdk_version: 0.1.0-dev
+schema_version: 2
+sdk_version: 0.2.0-dev
 source_refs:
-  aidome_core_main: 33c07b90d71bae820bfbde11b7523797e06d490f
-  aidome_docs_main: 88b4bbd9b0d2e304338d4709508a3c55fb6d66e4
+  aidome_core_main: 7d544db37af0330fb2cf2e704f0a858f38a30ae6
 profiles:
   - operation: models.list
     language: python,typescript
     method: GET
     path: /v1/models
-    credential: inference token provider, configured independently per client
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Exact server-returned model IDs; no local model catalog or provider normalization.
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: OpenAI model envelope and provider-qualified IDs remain supported.
   - operation: models.retrieve
     language: python,typescript
     method: GET
     path: /v1/models/{model_id}
-    credential: inference token provider, configured independently per client
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Nested slashes are accepted by Core's path converter; URL-encode the model ID as one segment.
-  - operation: openai.chat.completions
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Nested public fields are bounded and typed; secrets/provider config are filtered.
+  - operation: models.structured_metadata
+    language: python,typescript
+    method: GET
+    path: /v1/models/{model_id}
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: /v1/models includes supported_parameters and optional OpenRouter-style pricing; /v1/model/info includes supports_function_calling and per-token cost fields. Missing price is distinct from zero.
+  - operation: openai.chat.responses.embeddings
     language: python,typescript
     method: POST
-    path: /v1/chat/completions
-    credential: inference token provider, configured independently per client
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Official OpenAI client; retries disabled; fixture proves configured origin and request path only.
-  - operation: openai.responses
-    language: python,typescript
-    method: POST
-    path: /v1/responses
-    credential: inference token provider, configured independently per client
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Route is mounted; model/provider/profile parity and connected deployment behavior are not qualified.
-  - operation: openai.embeddings
-    language: python,typescript
-    method: POST
-    path: /v1/embeddings
-    credential: inference token provider, configured independently per client
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Route is mounted. Embedding parity and input governance remain unqualified; no DLP or IBAC coverage claim.
+    path: /v1/chat/completions, /v1/responses, /v1/embeddings
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Official OpenAI SDK interfaces; provider/profile parity not qualified.
   - operation: anthropic.messages
     language: python,typescript
     method: POST
     path: /v1/messages
-    credential: inference token provider, configured independently per client
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Native Anthropic client with Bearer authentication and anthropic-version header; retries disabled.
-  - operation: mcp.tools.list
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Native Anthropic SDK with Gateway Bearer auth and anthropic-version header.
+  - operation: rerank
     language: python,typescript
     method: POST
-    path: /api/gateway/mcp/proxy/{server_slug}/
-    credential: separate MCP runtime token provider
-    required_scope: mcp:tools:list
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Narrow JSON-RPC wrapper; never executes listed tools.
-  - operation: mcp.tools.call
+    path: /v1/rerank
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Cohere/Jina result shape with both results/data; document/index/score validation; provider profiles are not live-qualified.
+  - operation: fim.completions
     language: python,typescript
     method: POST
-    path: /api/gateway/mcp/proxy/{server_slug}/
-    credential: separate MCP runtime token provider
-    required_scope: mcp:tools:call
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Explicit call only; no replay after dispatch ambiguity and no direct upstream connection.
-  - operation: mcp.resources.list
-    language: python,typescript
-    method: POST
-    path: /api/gateway/mcp/proxy/{server_slug}/
-    credential: separate MCP runtime token provider
-    required_scope: mcp:resources:list
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Per-server proxy route keeps discovery bound to one configured slug.
-  - operation: mcp.resources.read
-    language: python,typescript
-    method: POST
-    path: /api/gateway/mcp/proxy/{server_slug}/
-    credential: separate MCP runtime token provider
-    required_scope: mcp:resources:read
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: The server slug is supplied separately from the resource URI and is passed through Core's scoped proxy.
-  - operation: mcp.admin.list_servers
+    path: /v1/fim/completions
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: FIM parameters and SSE events supported; cancellation closes the stream; self-hosted/profile behavior is not live-qualified.
+  - operation: model.info
     language: python,typescript
     method: GET
-    path: /api/gateway/mcp/admin/servers/
-    credential: separate administrator credential; never copied from inference or runtime configuration
-    source_status: source_confirmed
-    fixture_status: fixture_pass
-    live_status: blocked
-    notes: Read only; Core enforces authentication, administrator role, and organization scope.
-  - operation: decision, rerank, vector stores
-    language: none
-    method: none
-    path: none
-    credential: none
-    source_status: blocked
-    fixture_status: not_applicable
-    live_status: blocked
-    notes: No dedicated mounted routes in the reviewed contract; Jira prerequisites remain To Do.
-  - operation: full MCP Streamable HTTP transport
-    language: none
-    method: none
+    path: /v1/model/info
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: LiteLLM-shaped data rows with allowlisted public metadata.
+  - operation: mcp.tools.list_call_resources.list_read
+    language: python,typescript
+    method: POST
     path: /api/gateway/mcp/proxy/
-    credential: none
-    source_status: source_confirmed
-    fixture_status: blocked
-    live_status: blocked
-    notes: Core handshake/version negotiation is implemented; this SDK does not expose an official MCP transport adapter in v0.1.
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Core scopes and policy remain authoritative; no POST replay.
+  - operation: mcp.tool_annotations
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Core exposes four boolean descriptive hints; not authorization inputs.
+  - operation: mcp.streamable_http_sessions
+    language: none
+    method: POST,GET,DELETE
+    path: /api/gateway/mcp/proxy/
+    source_status: PARTIAL
+    fixture_status: PARTIAL
+    live_status: BLOCKED
+    notes: Stateless JSON-RPC methods exist. Core does not implement session IDs, GET SSE, DELETE or offered-version negotiation; no upstream MCP client dependency added.
+  - operation: remaining_mounted_v1_and_backend_routes
+    language: none
+    method: various
+    path: See docs/internal/coverage.md
+    source_status: SOURCE_VERIFIED
+    fixture_status: NOT_SUPPORTED
+    live_status: BLOCKED
+    notes: Route presence only; no SDK helpers or full provider/profile qualification claimed.

@@ -20,7 +20,7 @@ build-python: test-python
 	cd python && uv run --locked python -m twine check dist/*
 
 package-python: build-python
-	cd python && smoke_dir=$$(mktemp -d ./.package-smoke.XXXXXX) && trap 'rm -rf "$$smoke_dir"' EXIT && python -m venv "$$smoke_dir" && "$$smoke_dir/bin/python" -m pip install dist/*.whl && "$$smoke_dir/bin/python" -m pip check && "$$smoke_dir/bin/python" -c 'import socket; socket.socket.connect=lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected network")); import aidome_gateway; assert aidome_gateway.__version__ == "0.1.0.dev0"'
+	cd python && smoke_dir=$$(mktemp -d ./.package-smoke.XXXXXX) && trap 'rm -rf "$$smoke_dir"' EXIT && python -m venv "$$smoke_dir" && "$$smoke_dir/bin/python" -m pip install dist/*.whl && "$$smoke_dir/bin/python" -m pip check && "$$smoke_dir/bin/python" -c 'import socket; socket.socket.connect=lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected network")); import aidome_gateway; assert aidome_gateway.__version__ == "0.2.0.dev0"'
 
 check-typescript:
 	cd typescript && npm ci

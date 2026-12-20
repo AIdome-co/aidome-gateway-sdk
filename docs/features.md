@@ -1,15 +1,16 @@
 # Feature and route boundaries
 
-This SDK intentionally wraps only the source-confirmed surface below. A mounted route is not evidence that every model, provider, profile, modality, or deployment supports it.
+Source pin: Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6`. A mounted route proves routing source only, not provider/profile or live parity.
 
-| Surface | Client path | What is covered here |
+| Core route group | SDK support | Evidence |
 |---|---|---|
-| Model metadata | `GET /v1/models`, `GET /v1/models/{model_id}` | Typed exact IDs; nested slashes encoded as one segment |
-| OpenAI dialect | Official client at configured `/v1` | Chat, Responses, and embeddings calls can be made through the official client; profile parity is not claimed |
-| Anthropic dialect | Official client at configured Gateway root | Messages with Bearer auth and `anthropic-version`; other Anthropic operations are not certified |
-| AIdome metadata | `extract_gateway_metadata`, `extract_stream_metadata` | Optional reasoning requested/applied/clamped and request ID extraction; never a policy decision |
-| MCP | Core proxy JSON-RPC allowlist | Tools/resources list and explicit call/read; see [MCP limitations](mcp.md) |
+| `/v1/models`, `/v1/models/{model_id}`, `/v1/model/info` | Typed list/retrieve, optional pricing and supported parameters, LiteLLM model info and per-token costs | Source + synthetic fixture |
+| `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings` | Official OpenAI SDK interfaces; SDK retries disabled | Source + synthetic native-client tests |
+| `/v1/messages` | Official Anthropic Messages client | Source + synthetic native-client tests |
+| `/v1/rerank`, `/v1/fim/completions` | Narrow typed methods; FIM SSE and cancellation supported | Source + synthetic fixtures |
+| `/v1/completions`, `/v1/messages/count_tokens`, `/v1/files`, `/v1/uploads`, `/v1/batches`, `/v1/messages/batches`, image/audio routes, Responses retrieve/delete/input-items/cancel/tool-output, videos | Route is mounted; not a dedicated SDK helper | Source only / partial |
+| `/api/gateway/mcp/proxy/` | Stateless tools/resources JSON-RPC facade and typed annotations | Source + synthetic fixtures |
+| MCP Streamable HTTP sessions | Not supported by current Core transport contract | Blocked: no session header, GET SSE, DELETE or negotiated protocol |
+| MCP admin/configuration, monitoring, health, governance and tool-control routes | Existing read-only MCP server list only; other admin functions are not SDK helpers | Source only / partial |
 
-Files, batches, media, completions, videos, prompts, decisions, reranking, and vector stores do not have added first-party helpers in this version. The underlying official clients may expose methods, but this SDK has not qualified their behavior through Core. Decision, rerank, and governed vector-store operations stay unsupported until their source contracts and prerequisites are verified.
-
-The official native clients own response types, SSE decoding, tool-call serialization, cancellation, and stream iteration. The SDK does not buffer a stream or modify provider responses. Inspect each streamed event with `extract_stream_metadata` / `extractStreamMetadata` if desired; keep consuming the native stream and inspect the final event for final metadata.
+No local policy engine, provider fallback, hidden telemetry, or other AIdome product dependency is introduced. Native provider client types own their request/response behavior. Streaming and cancellation use the official provider clients where those routes exist.

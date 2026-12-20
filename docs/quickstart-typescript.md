@@ -5,7 +5,7 @@ Requires Node.js 22 or newer. Install the SDK from an approved package cache or 
 ```bash
 cd typescript && npm ci && npm pack
 # From a consuming Node project, install the local tarball:
-npm install /path/to/aidome-gateway-sdk/typescript/aidome-gateway-sdk-0.1.0-dev.0.tgz
+npm install /path/to/aidome-gateway-sdk/typescript/aidome-gateway-sdk-0.2.0-dev.0.tgz
 ```
 
 ```ts

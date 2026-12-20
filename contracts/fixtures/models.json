@@ -6,7 +6,9 @@
       "object": "model",
       "created": 1738368000,
       "owned_by": "openrouter",
-      "display_name": "Mistral Small"
+      "display_name": "Mistral Small",
+      "supported_parameters": ["tools", "temperature"],
+      "pricing": {"prompt": "0.000001", "completion": "0"}
     },
     {
       "id": "aidome/workspace-chat",

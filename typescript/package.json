@@ -1,6 +1,6 @@
 {
   "name": "@aidome/gateway-sdk",
-  "version": "0.1.0-dev.0",
+  "version": "0.2.0-dev.0",
   "private": true,
   "description": "First-party Node.js clients for the AIdome AI Gateway and MCP Gateway",
   "license": "Apache-2.0",

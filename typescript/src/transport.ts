@@ -245,7 +245,7 @@ export class JSONTransport {
     const headers = new Headers({
       Accept: "application/json",
       Authorization: `Bearer ${resolveToken(this.config.tokenProvider)}`,
-      "User-Agent": "aidome-gateway-sdk/0.1.0-dev",
+      "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
     });
     if (options.requestId) headers.set("X-Request-ID", options.requestId);
     if (options.body !== undefined) headers.set("Content-Type", "application/json");
@@ -305,6 +305,72 @@ export class JSONTransport {
       }
     }
     throw new TransportError("Gateway GET retry budget was exhausted");
+  }
+
+  async *streamJSON(url: string, body: unknown, options: { signal?: AbortSignal } = {}): AsyncGenerator<unknown> {
+    if (this.#closed) throw new TransportError("Gateway client is closed");
+    const controller = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    let response: Response | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      response = await this.#fetch(url, {
+        method: "POST",
+        headers: {
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${resolveToken(this.config.tokenProvider)}`,
+          "Content-Type": "application/json",
+          "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (response.status >= 300 && response.status < 400) {
+        throw new UnexpectedRedirectError("Gateway redirect was not followed");
+      }
+      if (!response.ok) {
+        let payload: unknown;
+        try { payload = await response.json() as unknown; } catch { payload = undefined; }
+        throw errorForHttpResponse(response.status, payload, requestId(response.headers), retryAfter(response.headers, this.config.retryPolicy.maxDelaySeconds));
+      }
+      if (!response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") || !response.body) {
+        throw new ProtocolError("Gateway returned a non-streaming response", { code: "unexpected_content_type" });
+      }
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      let bytes = 0;
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        bytes += next.value.byteLength;
+        if (bytes > this.config.maxResponseBytes) throw new ProtocolError("Gateway response exceeded the configured size limit", { code: "response_too_large" });
+        pending += decoder.decode(next.value, { stream: true });
+        let match: RegExpExecArray | null;
+        while ((match = /\r?\n\r?\n/.exec(pending)) !== null) {
+          const split = match.index;
+          const event = pending.slice(0, split).replace(/\r/g, "");
+          pending = pending.slice(split + match[0].length);
+          const data = event.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+          if (!data) continue;
+          if (data === "[DONE]") return;
+          try { yield JSON.parse(data) as unknown; } catch {
+            throw new ProtocolError("Gateway returned malformed SSE JSON", { code: "malformed_json" });
+          }
+        }
+      }
+      if (pending.trim()) throw new ProtocolError("Gateway returned an incomplete SSE event", { code: "malformed_sse" });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      if (controller.signal.aborted) throw new GatewayTimeoutError("Gateway stream timed out");
+      if (error instanceof GatewayError) throw error;
+      throw new TransportError("Gateway stream transport failed");
+    } finally {
+      clearTimeout(timer);
+      if (reader) await reader.cancel().catch(() => undefined);
+      else await response?.body?.cancel().catch(() => undefined);
+    }
   }
 
   close(): void {

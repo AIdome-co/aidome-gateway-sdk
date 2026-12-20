@@ -16,9 +16,20 @@ const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,256}$/;
 export interface MCPTool {
   readonly name: string;
   readonly serverSlug: string;
+  readonly title?: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
+  readonly outputSchema?: Record<string, unknown>;
+  /** Untrusted descriptive hints. Never use these values for authorization. */
+  readonly annotations?: MCPToolAnnotations;
   readonly extra: Readonly<Record<string, unknown>>;
+}
+
+export interface MCPToolAnnotations {
+  readonly readOnlyHint?: boolean;
+  readonly destructiveHint?: boolean;
+  readonly idempotentHint?: boolean;
+  readonly openWorldHint?: boolean;
 }
 
 export interface MCPResource {
@@ -86,10 +97,41 @@ function parseTools(value: unknown, slug: string): MCPTool[] {
       throw new ProtocolError("MCP tool input schema was not an object", { code: "invalid_tool" });
     }
     const description = typeof tool.description === "string" ? tool.description : "";
+    if (tool.title !== undefined && typeof tool.title !== "string") {
+      throw new ProtocolError("MCP tool title was invalid", { code: "invalid_tool" });
+    }
+    const outputSchema = tool.outputSchema ?? tool.output_schema;
+    if (outputSchema !== undefined && (typeof outputSchema !== "object" || outputSchema === null || Array.isArray(outputSchema))) {
+      throw new ProtocolError("MCP tool output schema was invalid", { code: "invalid_tool" });
+    }
+    const rawAnnotations = tool.annotations;
+    let annotations: MCPToolAnnotations | undefined;
+    if (rawAnnotations !== undefined) {
+      if (typeof rawAnnotations !== "object" || rawAnnotations === null || Array.isArray(rawAnnotations)) {
+        throw new ProtocolError("MCP tool annotations were invalid", { code: "invalid_tool" });
+      }
+      const a = rawAnnotations as Record<string, unknown>;
+      for (const key of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const) {
+        if (a[key] !== undefined && typeof a[key] !== "boolean") {
+          throw new ProtocolError("MCP tool annotation hint was invalid", { code: "invalid_tool" });
+        }
+      }
+      annotations = Object.freeze({
+        ...(typeof a.readOnlyHint === "boolean" ? { readOnlyHint: a.readOnlyHint } : {}),
+        ...(typeof a.destructiveHint === "boolean" ? { destructiveHint: a.destructiveHint } : {}),
+        ...(typeof a.idempotentHint === "boolean" ? { idempotentHint: a.idempotentHint } : {}),
+        ...(typeof a.openWorldHint === "boolean" ? { openWorldHint: a.openWorldHint } : {}),
+      });
+    }
     const extra = Object.fromEntries(Object.entries(tool).filter(([key]) => ![
-      "name", "title", "description", "inputSchema", "input_schema", "annotations", "_origin",
+      "name", "title", "description", "inputSchema", "input_schema", "outputSchema", "output_schema", "annotations", "_origin",
     ].includes(key)));
-    return Object.freeze({ name, serverSlug: slug, description, inputSchema: schema as Record<string, unknown>, extra: Object.freeze(extra) });
+    return Object.freeze({
+      name, serverSlug: slug, description, inputSchema: schema as Record<string, unknown>,
+      ...(typeof tool.title === "string" ? { title: tool.title } : {}),
+      ...(outputSchema ? { outputSchema: outputSchema as Record<string, unknown> } : {}),
+      ...(annotations ? { annotations } : {}), extra: Object.freeze(extra),
+    });
   });
 }
 
