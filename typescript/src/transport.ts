@@ -195,6 +195,7 @@ export function createGatewayFetch(config: TransportConfig, fetchImpl: typeof gl
     headers.delete("cookie");
     headers.delete("cookie2");
     headers.delete("proxy-authorization");
+    headers.set("Authorization", `Bearer ${resolveToken(config.tokenProvider)}`);
     const release = await semaphore.acquire(init?.signal ?? undefined);
     try {
       const response = await fetchImpl(input, {
@@ -244,7 +245,6 @@ export class JSONTransport {
     if (this.#closed) throw new TransportError("Gateway client is closed");
     const headers = new Headers({
       Accept: "application/json",
-      Authorization: `Bearer ${resolveToken(this.config.tokenProvider)}`,
       "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
     });
     if (options.requestId) headers.set("X-Request-ID", options.requestId);
@@ -319,7 +319,6 @@ export class JSONTransport {
         method: "POST",
         headers: {
           Accept: "text/event-stream",
-          Authorization: `Bearer ${resolveToken(this.config.tokenProvider)}`,
           "Content-Type": "application/json",
           "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
         },

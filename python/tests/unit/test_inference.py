@@ -328,3 +328,117 @@ def test_openai_stream_close_cleans_up_the_response_body() -> None:
     finally:
         client.close()
     assert stream_state["closed"] is True
+
+
+def _message_payload() -> dict[str, Any]:
+    return {
+        "id": "msg_fixture",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-fixture",
+        "content": [],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
+def test_anthropic_client_refreshes_the_token_on_every_request() -> None:
+    current = {"token": "t1"}
+    resolutions = {"count": 0}
+    seen: list[str] = []
+
+    def provider() -> str:
+        resolutions["count"] += 1
+        return current["token"]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.headers.get("authorization", ""))
+        return httpx2.Response(200, json=_message_payload())
+
+    client = anthropic_client(
+        GatewayConfig("https://gateway.example.test/v1", provider),
+        httpx_transport=httpx2.MockTransport(handler),
+    )
+    try:
+        client.messages.create(
+            model="claude-fixture", max_tokens=1, messages=[{"role": "user", "content": "first"}]
+        )
+        assert seen == ["Bearer t1"]
+        current["token"] = "t2"
+        client.messages.create(
+            model="claude-fixture", max_tokens=1, messages=[{"role": "user", "content": "second"}]
+        )
+    finally:
+        client.close()
+    assert seen == ["Bearer t1", "Bearer t2"]
+    assert resolutions["count"] == 3  # one bootstrap snapshot + one per request
+
+
+@pytest.mark.asyncio
+async def test_async_anthropic_client_refreshes_the_token_on_every_request() -> None:
+    current = {"token": "t1"}
+    resolutions = {"count": 0}
+    seen: list[str] = []
+
+    def provider() -> str:
+        resolutions["count"] += 1
+        return current["token"]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.headers.get("authorization", ""))
+        return httpx2.Response(200, json=_message_payload())
+
+    client = async_anthropic_client(
+        GatewayConfig("https://gateway.example.test/v1", provider),
+        httpx_transport=httpx2.MockTransport(handler),
+    )
+    try:
+        await client.messages.create(
+            model="claude-fixture", max_tokens=1, messages=[{"role": "user", "content": "first"}]
+        )
+        assert seen == ["Bearer t1"]
+        current["token"] = "t2"
+        await client.messages.create(
+            model="claude-fixture", max_tokens=1, messages=[{"role": "user", "content": "second"}]
+        )
+    finally:
+        await client.close()
+    assert seen == ["Bearer t1", "Bearer t2"]
+    assert resolutions["count"] == 3  # one bootstrap snapshot + one per request
+
+
+def test_openai_client_resolves_the_token_once_per_request() -> None:
+    resolutions = {"count": 0}
+    seen: list[str] = []
+
+    def provider() -> str:
+        resolutions["count"] += 1
+        return f"tok-{resolutions['count']}"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.headers.get("authorization", ""))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "chatcmpl-fixture",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "aidome/rotation-fixture",
+                "choices": [],
+            },
+        )
+
+    client = openai_client(
+        GatewayConfig("https://gateway.example.test/v1", provider),
+        httpx_transport=httpx2.MockTransport(handler),
+    )
+    try:
+        for _ in range(2):
+            client.chat.completions.create(
+                model="aidome/rotation-fixture",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+    finally:
+        client.close()
+    assert seen == ["Bearer tok-2", "Bearer tok-3"]  # tok-1 is the constructor snapshot
+    assert resolutions["count"] == 3
