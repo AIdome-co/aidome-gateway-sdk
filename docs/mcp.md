@@ -1,29 +1,13 @@
 # MCP runtime and administrator access
 
-`MCPClient` / `AsyncMCPClient` provide a narrow JSON-RPC wrapper over Core's authorized proxy. Supported methods are `tools/list`, `tools/call`, `resources/list`, and `resources/read`. Tool calls and resource reads require an explicit configured server slug. An aggregate `resources/list` may omit the slug and uses the tenant-scoped aggregate route.
+`MCPClient` / `AsyncMCPClient` preserve the existing stateless JSON-RPC facade. They call Core's proxy for `tools/list`, `tools/call`, `resources/list`, and `resources/read`; call/read operations require an explicit configured server slug. No SDK client connects directly to an upstream MCP server or automatically executes discovered tools.
 
-```python
-from aidome_gateway import MCPClient, MCPConfig
+Returned `MCPTool` values preserve the public title, input JSON schema, and the four annotations Core returns: `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`. Core currently drops upstream output schemas and annotation titles; the parser can retain an output schema only if a compatible Core response starts returning one. The four booleans are untrusted UI hints. Core remains the sole authority for permission checks; clients must not use annotations to authorize or bypass a tool call.
 
-runtime = MCPClient(MCPConfig(
-    base_url="https://gateway.example.test",
-    token_provider=lambda: os.environ["AIDOME_MCP_RUNTIME_TOKEN"],
-))
-try:
-    tools = runtime.tools.list("engineering")
-    result = runtime.tools.call("engineering", tools[0].name, {"query": "status"})
-    resources = runtime.resources.list("engineering")
-    content = runtime.resources.read("engineering", resources[0]["uri"])
-finally:
-    runtime.close()
-```
+## Streamable HTTP session support
 
-Core enforces user identity, tenant scope, server visibility, PAT capability scope, policy, and audit. The SDK sends `{slug}__{tool_name}` as required by Core, checks the JSON-RPC response ID, and treats errors in HTTP 200 as failures. It does not auto-call discovered tools, connect directly to upstream servers, retry a POST, or turn a denial into success.
+The pinned Core proxy at `/api/gateway/mcp/proxy/` is a stateless JSON-RPC POST handler. It responds to `initialize` with the fixed protocol version `2024-11-05`, accepts `notifications/initialized` with HTTP 204, and implements tools/resources/ping. It does not negotiate the client's offered version, issue or consume `MCP-Session-Id`, expose SSE GET streams, or terminate sessions with DELETE. There is therefore no compatible session lifecycle to wrap with the official Python/TypeScript MCP clients at this Core pin. This SDK does not claim native session support; adding an upstream dependency now would advertise an unqualified transport. The required Core work is listed in the internal handoff.
 
-`MCPAdminClient` is a separate read-only client. Configure it with an administrator token provider; never reuse inference or runtime configuration. Its only method is the source-confirmed, organization-scoped server list.
+Core's available proxy methods are not the same as general MCP server capabilities. Prompts, subscriptions, logging, completion, sampling, roots, and tasks are not exposed through this Core proxy and are not supported here.
 
-## Protocol limitation
-
-Core's proxy also implements MCP Streamable HTTP `initialize`, protocol negotiation, sessions, notifications, and event streaming. This SDK does not implement or claim the full transport. Its narrow JSON-RPC calls omit `initialize` and session headers. They work only where the deployment permits stateless requests; if `AIDOME_MCP_SESSION_REQUIRED` is enabled, use a separately qualified official MCP transport. No full transport adapter is included in this release candidate.
-
-Core may return a denial as a JSON-RPC error with HTTP 200. This SDK maps only source-shaped policy-denial errors to `PolicyDeniedError`; other remote JSON-RPC errors become `MCPRemoteError`. The server response text is not included in exception messages.
+`MCPAdminClient` is a separate read-only client. Configure it with an administrator token provider; never reuse inference or runtime credentials. Core enforces identity, organization, policy, scopes, and audit. JSON-RPC errors in HTTP 200 responses remain errors, and the SDK does not replay tool-call POSTs.

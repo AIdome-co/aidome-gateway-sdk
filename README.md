@@ -2,7 +2,7 @@
 
 First-party Python and Node.js helpers for calling a self-hosted AIdome AI Gateway and its MCP Gateway. The SDK uses the official OpenAI and Anthropic clients for inference and provides a small, allowlisted JSON-RPC helper for MCP. Core remains responsible for authentication, tenant isolation, policy, audit, and upstream routing.
 
-**Version:** `0.1.0-dev` candidate. **Readiness:** local implementation candidate; licensed-instance qualification, IP/security approval, and publication are blocked. The repository is private and this work does not publish packages.
+**Version:** `0.2.0-dev` candidate. **Readiness:** local implementation candidate; licensed-instance qualification, IP/security approval, and publication are blocked. The repository is private and this work does not publish packages.
 
 ## Python
 
@@ -35,7 +35,7 @@ The sync and async OpenAI factories preserve the upstream client API. The Anthro
 ```bash
 cd typescript && npm ci && npm pack
 # In a consuming Node project, install the resulting local tarball:
-npm install /path/to/aidome-gateway-sdk/typescript/aidome-gateway-sdk-0.1.0-dev.0.tgz
+npm install /path/to/aidome-gateway-sdk/typescript/aidome-gateway-sdk-0.2.0-dev.0.tgz
 ```
 
 ```ts
@@ -71,18 +71,19 @@ result = mcp.tools.call("engineering", tools[0].name, {"query": "status"})
 mcp.close()
 ```
 
-The MCP API is limited to tools/list, tools/call, resources/list, and resources/read through Core's authorized proxy. It never connects directly to upstream MCP servers or automatically executes discovered tools. The helper sends stateless JSON-RPC requests and does not negotiate Streamable HTTP sessions; deployments that require a session need an official MCP transport integration and separate qualification. See [MCP limitations](docs/mcp.md).
+The client adds typed rerank, FIM, FIM SSE and model-info helpers. MCP remains a stateless Core JSON-RPC facade with typed tool annotations; annotations are descriptive hints and never authorize tool execution. Core at the verified pin does not implement session headers, GET streams, termination or protocol negotiation, so an official session client is blocked pending Core work. See [MCP limitations](docs/mcp.md).
 
 ## Current evidence and boundaries
 
-Source inspection pins the implementation to the Core and docs default-branch commits in the private engineering evidence ledger. Deterministic fixtures cover the local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
+Source inspection pins this candidate to Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6`. Deterministic fixtures cover local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
 
 | Capability | State |
 |---|---|
-| Model list/retrieve, OpenAI chat/Responses/embeddings routes, Anthropic Messages | Source-confirmed routes; fixture tests; live model/profile qualification blocked |
-| MCP tools and resources via the Core proxy | Source-confirmed routes/scopes; fixture tests; live tenant/policy qualification blocked |
-| MCP Streamable HTTP session transport | Core handshake confirmed; SDK adapter not implemented |
+| Models and typed metadata; OpenAI chat/Responses/embeddings; Anthropic Messages | `SOURCE_VERIFIED`, `FIXTURE_TESTED`; live qualification `BLOCKED` |
+| MCP tools/resources and annotations | `SOURCE_VERIFIED`, `FIXTURE_TESTED`; live tenant/policy qualification `BLOCKED` |
+| Rerank, FIM, model-info and model pricing/capability metadata | `SOURCE_VERIFIED`, `FIXTURE_TESTED`; live profile qualification `BLOCKED` |
+| MCP Streamable HTTP session transport | `PARTIAL`; session lifecycle absent in pinned Core |
 | Files, batches, media, completions, videos | Routes exist; this SDK does not claim feature/provider qualification |
-| Decision, rerank, governed vector stores | Not exposed; source/Jira prerequisites remain unqualified |
+| Decision and governed vector stores | Not exposed; source/Jira prerequisites remain unqualified |
 
-See [compatibility](docs/compatibility.md), [security notes](docs/security.md), [errors](docs/errors.md), and [contributing](CONTRIBUTING.md). This prerelease is not a product entitlement and does not provide an AIdome Gateway.
+See [compatibility](docs/compatibility.md), [migration notes](docs/migration-0.2.md), [security notes](docs/security.md), [errors](docs/errors.md), and [contributing](CONTRIBUTING.md). This prerelease is not a product entitlement and does not provide an AIdome Gateway.

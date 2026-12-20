@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aidome-gateway-sdk"
-version = "0.1.0.dev0"
+version = "0.2.0.dev0"
 description = "First-party Python clients for the AIdome AI Gateway and MCP Gateway"
 readme = "README.md"
 requires-python = ">=3.11"

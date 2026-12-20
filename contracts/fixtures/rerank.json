@@ -1,0 +1,10 @@
+{
+  "results": [
+    {"index": 1, "relevance_score": 0.91, "document": "second"},
+    {"index": 0, "relevance_score": 0.12, "document": "first"}
+  ],
+  "data": [
+    {"index": 1, "relevance_score": 0.91, "document": "second"},
+    {"index": 0, "relevance_score": 0.12, "document": "first"}
+  ]
+}

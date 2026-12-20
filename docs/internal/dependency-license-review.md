@@ -1,6 +1,6 @@
 # Runtime dependency license screen
 
-This is a metadata screen for the local `0.1.0-dev` candidate, not legal approval to distribute it. The package manifests and lockfiles are the version authority. Runtime SBOMs are [Python](../../sbom/python.cdx.json) and [Node.js](../../sbom/typescript.cdx.json).
+This is a metadata screen for the local `0.2.0-dev` candidate, not legal approval to distribute it. The package manifests and lockfiles are the version authority. Runtime SBOMs are [Python](../../sbom/python.cdx.json) and [Node.js](../../sbom/typescript.cdx.json).
 
 ## Inventory
 

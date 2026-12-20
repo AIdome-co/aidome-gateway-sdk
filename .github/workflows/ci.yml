@@ -49,7 +49,7 @@ jobs:
           uv run --locked python -c 'import glob, zipfile; p=glob.glob("dist/*.whl")[0]; names=zipfile.ZipFile(p).namelist(); assert not any("internal" in n or "/tests/" in n or n.startswith("contracts/") for n in names), names'
           python -m venv /tmp/gateway-sdk-wheel
           /tmp/gateway-sdk-wheel/bin/python -m pip install dist/*.whl
-          /tmp/gateway-sdk-wheel/bin/python -c 'import socket; socket.socket.connect=lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected network")); import aidome_gateway; assert aidome_gateway.__version__ == "0.1.0.dev0"'
+          /tmp/gateway-sdk-wheel/bin/python -c 'import socket; socket.socket.connect=lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected network")); import aidome_gateway; assert aidome_gateway.__version__ == "0.2.0.dev0"'
 
   node:
     name: Node.js 22

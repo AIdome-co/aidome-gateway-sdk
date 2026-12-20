@@ -8,6 +8,7 @@
         "title": "Search",
         "description": "Search the synthetic fixture catalog.",
         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+        "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
         "_origin": {"server_slug": "gh", "server_name": "Fixture Server"}
       }
     ]

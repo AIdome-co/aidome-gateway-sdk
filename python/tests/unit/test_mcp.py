@@ -52,6 +52,13 @@ def test_mcp_list_call_and_read_use_gateway_proxy_and_scoped_identity() -> None:
         contents = client.resources.read("gh", "gh://readme")
 
     assert [(tool.name, tool.server_slug) for tool in tools] == [("search", "gh")]
+    assert tools[0].title == "Search"
+    assert tools[0].output_schema is None
+    assert tools[0].annotations is not None
+    assert tools[0].annotations.read_only_hint is True
+    assert tools[0].annotations.destructive_hint is False
+    assert tools[0].annotations.idempotent_hint is True
+    assert tools[0].annotations.open_world_hint is False
     assert result["isError"] is False
     assert resources[0]["uri"] == "fixture://readme"
     assert aggregate_resources[0]["uri"] == "fixture://readme"
@@ -113,6 +120,25 @@ def test_mcp_policy_and_remote_errors_are_not_success() -> None:
     with MCPClient(_config(), transport=httpx.MockTransport(ambiguous_scope)) as client:
         with pytest.raises(MCPRemoteError):
             client.tools.call("gh", "search")
+
+
+def test_mcp_annotations_reject_wrong_hint_types() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "tools": [{"name": "gh__search", "annotations": {"readOnlyHint": "yes"}}]
+                },
+            },
+        )
+
+    with MCPClient(_config(), transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ProtocolError):
+            client.tools.list("gh")
 
 
 def test_mcp_rejects_unknown_operation_bad_arguments_and_mismatched_response_id() -> None:
