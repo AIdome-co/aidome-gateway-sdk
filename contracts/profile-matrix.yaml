@@ -94,7 +94,7 @@ profiles:
   - operation: remaining_mounted_v1_and_backend_routes
     language: none
     method: various
-    path: See docs/internal/coverage.md
+    path: not represented by SDK helpers
     source_status: SOURCE_VERIFIED
     fixture_status: NOT_SUPPORTED
     live_status: BLOCKED

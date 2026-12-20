@@ -75,7 +75,7 @@ The client adds typed rerank, FIM, FIM SSE and model-info helpers. MCP remains a
 
 ## Microsoft Entra ID sign-in (`aidome-token`)
 
-[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID account and prints a Gateway access token for coding tools and for a `token_provider`. It depends on MSAL and keeps an encrypted token cache, which the SDK itself never does. See [ADR-003](docs/internal/adr/ADR-003-entra-token-helper.md).
+[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID account and prints a Gateway access token for coding tools and for a `token_provider`. It depends on MSAL and keeps an encrypted token cache, which the SDK itself never does. See [ADR-003](docs/adr/ADR-003-entra-token-helper.md).
 
 ## Current evidence and boundaries
 

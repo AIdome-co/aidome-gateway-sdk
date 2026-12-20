@@ -1,6 +1,6 @@
-# Runtime dependency license screen
+# Third-party dependency licenses
 
-This is a metadata screen for the local `0.2.0-dev` candidate, not legal approval to distribute it. The package manifests and lockfiles are the version authority. Runtime SBOMs are [Python](../../sbom/python.cdx.json) and [Node.js](../../sbom/typescript.cdx.json).
+This is a metadata screen of the locked runtime dependency graphs. The package manifests and lockfiles are the version authority. Runtime SBOMs are [Python](../sbom/python.cdx.json), [Node.js](../sbom/typescript.cdx.json), and [`aidome-token`](../sbom/token-helper.cdx.json).
 
 ## Inventory
 
@@ -24,7 +24,7 @@ The Node SBOM contains nine runtime components and SPDX identifiers from `packag
 | `@babel/runtime==7.29.20`, `@stablelib/base64==1.0.1`, `json-schema-to-ts==3.1.1`, `standardwebhooks==1.3.0`, `ts-algebra==2.0.0` | MIT |
 | `fast-sha256==1.3.0` | Unlicense |
 
-The `aidome-token` helper ([SBOM](../../sbom/token-helper.cdx.json)) is a separate package with its own lockfile. Its runtime graph has 11 components; licenses were read from the installed package metadata:
+The `aidome-token` helper is a separate package with its own lockfile. Its runtime graph has 11 components; licenses were read from the installed package metadata:
 
 | `aidome-token` runtime component(s) | Declared license metadata |
 |---|---|
@@ -35,9 +35,8 @@ The `aidome-token` helper ([SBOM](../../sbom/token-helper.cdx.json)) is a separa
 | `idna==3.22`, `pycparser==3.12` | BSD-3-Clause |
 | `certifi==2026.11.20` | MPL-2.0 |
 
-## Review status
+## Notes
 
-- No GPL, AGPL, SSPL, or network-copyleft license appears in any of the three locked runtime graphs (SDK Python, SDK Node, `aidome-token`). Python's runtime graph includes MPL-2.0; the Node graph includes Unlicense. Confirm applicable attribution and redistribution obligations with AIdome's legal/IP reviewer before publication.
+- No GPL, AGPL, SSPL, or network-copyleft license appears in any of the three locked runtime graphs (SDK Python, SDK Node, `aidome-token`). Python's runtime graph includes MPL-2.0; the Node graph includes Unlicense. Confirm applicable attribution and redistribution obligations before redistribution.
 - Development tools are in the Python `dev` dependency group and Node `devDependencies`; both are excluded from runtime SBOMs and end-user install extras.
 - No third-party source is copied into this repository. Package smoke checks inspect wheel and npm tarball contents; each includes the unmodified Apache-2.0 license and the project notice.
-- The SDK repository and npm package remain private/local candidates. Package-name rights, IP approval, security sign-off, and final dependency-license approval remain open release gates.
