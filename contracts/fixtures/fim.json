@@ -1,0 +1,6 @@
+{
+  "id": "fim-fixture",
+  "object": "chat.completion",
+  "model": "mistral/codestral",
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "completion"}, "finish_reason": "stop"}]
+}

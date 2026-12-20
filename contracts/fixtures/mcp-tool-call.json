@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": "fixture-1",
+  "result": {
+    "content": [{"type": "text", "text": "synthetic echo"}],
+    "isError": false
+  }
+}

@@ -1,0 +1,109 @@
+schema_version: 2
+sdk_version: 0.2.0-dev
+source_refs:
+  aidome_core_main: 7d544db37af0330fb2cf2e704f0a858f38a30ae6
+profiles:
+  - operation: models.list
+    language: python,typescript
+    method: GET
+    path: /v1/models
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: OpenAI model envelope and provider-qualified IDs remain supported.
+  - operation: models.retrieve
+    language: python,typescript
+    method: GET
+    path: /v1/models/{model_id}
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Nested public fields are bounded and typed; secrets/provider config are filtered.
+  - operation: models.structured_metadata
+    language: python,typescript
+    method: GET
+    path: /v1/models/{model_id}
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: /v1/models includes supported_parameters and optional OpenRouter-style pricing; /v1/model/info includes supports_function_calling and per-token cost fields. Missing price is distinct from zero.
+  - operation: openai.chat.responses.embeddings
+    language: python,typescript
+    method: POST
+    path: /v1/chat/completions, /v1/responses, /v1/embeddings
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Official OpenAI SDK interfaces; provider/profile parity not qualified.
+  - operation: anthropic.messages
+    language: python,typescript
+    method: POST
+    path: /v1/messages
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Native Anthropic SDK with Gateway Bearer auth and anthropic-version header.
+  - operation: rerank
+    language: python,typescript
+    method: POST
+    path: /v1/rerank
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Cohere/Jina result shape with both results/data; document/index/score validation; provider profiles are not live-qualified.
+  - operation: fim.completions
+    language: python,typescript
+    method: POST
+    path: /v1/fim/completions
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: FIM parameters and SSE events supported; cancellation closes the stream; self-hosted/profile behavior is not live-qualified.
+  - operation: model.info
+    language: python,typescript
+    method: GET
+    path: /v1/model/info
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: LiteLLM-shaped data rows with allowlisted public metadata.
+  - operation: mcp.tools.list_call_resources.list_read
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Core scopes and policy remain authoritative; no POST replay.
+  - operation: mcp.tool_annotations
+    language: python,typescript
+    method: POST
+    path: /api/gateway/mcp/proxy/
+    source_status: SOURCE_VERIFIED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: Core exposes four boolean descriptive hints; not authorization inputs.
+  - operation: mcp.streamable_http_sessions
+    language: none
+    method: POST,GET,DELETE
+    path: /api/gateway/mcp/proxy/
+    source_status: PARTIAL
+    fixture_status: PARTIAL
+    live_status: BLOCKED
+    notes: Stateless JSON-RPC methods exist. Core does not implement session IDs, GET SSE, DELETE or offered-version negotiation; no upstream MCP client dependency added.
+  - operation: remaining_mounted_v1_and_backend_routes
+    language: none
+    method: various
+    path: not represented by SDK helpers
+    source_status: SOURCE_VERIFIED
+    fixture_status: NOT_SUPPORTED
+    live_status: BLOCKED
+    notes: Route presence only; no SDK helpers or full provider/profile qualification claimed.
+  - operation: client_discovery.entra_sign_in_target
+    language: aidome-token
+    method: GET
+    path: /.well-known/aidome-client.json
+    source_status: BLOCKED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: gateway_auth.entra is in review in Core (AIdome-co/aidome-core#3990), not on the pinned Core main. Fixture client-discovery-entra.json; separate aidome-token package (ADR-003).

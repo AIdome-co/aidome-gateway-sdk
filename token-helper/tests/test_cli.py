@@ -1,0 +1,323 @@
+import io
+import json
+
+import pytest
+
+from aidome_token import cli
+
+SERVER = "https://aidome.example.com"
+TENANT = "3c8e5a1d-4b2f-4e6a-9d7c-1f0b2a3e4d5c"
+CLIENT = "6e1f4c2a-0b5d-4e8f-9a3c-7d2b1e0f9c8a"
+OTHER_TENANT = "11111111-2222-4333-8444-555555555555"
+
+
+def target(**overrides):
+    entry = {
+        "issuer": f"https://login.microsoftonline.com/{TENANT}/v2.0",
+        "tenant_id": TENANT,
+        "client_id": CLIENT,
+        "scopes": [f"{CLIENT}/.default"],
+    }
+    entry.update(overrides)
+    return entry
+
+
+def discovery(*targets):
+    doc = {"api_base": SERVER}
+    if targets:
+        doc["gateway_auth"] = {
+            "protected_resource_metadata": f"{SERVER}/.well-known/oauth-protected-resource",
+            "entra": list(targets),
+        }
+    return doc
+
+
+class FakeResponse(io.BytesIO):
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class Opener:
+    def __init__(self, doc):
+        self.doc = doc
+        self.urls = []
+
+    def __call__(self, request, timeout):
+        self.urls.append(request.full_url)
+        return FakeResponse(json.dumps(self.doc).encode())
+
+
+class FakeCache:
+    def __init__(self):
+        self.id_tokens = []  # (home_account_id, realm)
+
+    def search(self, credential_type, target=None, query=None):
+        assert credential_type == "Account"
+        realm = (query or {}).get("realm")
+        return [{"home_account_id": h, "realm": r} for h, r in self.id_tokens if r == realm]
+
+
+class FakeApp:
+    """Stands in for msal.PublicClientApplication."""
+
+    instances = []
+
+    def __init__(self, client_id, authority=None, token_cache=None):
+        self.client_id = client_id
+        self.authority = authority
+        self.accounts = []
+        self.silent_result = None
+        self.device_result = {"access_token": "eyJ.device", "expires_in": 3599}
+        self.device_flows = 0
+        self.silent_calls = []
+        self.removed = []
+        self.token_cache = FakeCache()
+        FakeApp.instances.append(self)
+
+    def get_accounts(self, username=None):
+        return [a for a in self.accounts if username in (None, a["username"])]
+
+    def acquire_token_silent(self, scopes, account):
+        self.silent_calls.append((scopes, account))
+        return self.silent_result
+
+    def initiate_device_flow(self, scopes):
+        self.device_flows += 1
+        return {"user_code": "ABCD", "message": "To sign in, use a web browser and enter ABCD."}
+
+    def acquire_token_by_device_flow(self, flow):
+        return self.device_result
+
+    def remove_account(self, account):
+        self.removed.append(account)
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    FakeApp.instances = []
+
+
+def run(argv, doc, app_setup=None):
+    opener = Opener(doc)
+
+    def factory(client_id, authority):
+        app = FakeApp(client_id, authority=authority)
+        if app_setup:
+            app_setup(app)
+        return app
+
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(argv, opener=opener, app_factory=factory, stdout=out, stderr=err)
+    return code, out.getvalue(), err.getvalue(), opener
+
+
+def test_raw_prints_only_the_token_on_stdout_and_the_prompt_on_stderr():
+    code, out, err, opener = run(["--server", SERVER + "/", "--format", "raw"], discovery(target()))
+
+    assert code == 0
+    assert out == "eyJ.device"
+    assert "enter ABCD" in err
+    assert opener.urls == [f"{SERVER}/.well-known/aidome-client.json"]
+    app = FakeApp.instances[0]
+    assert app.client_id == CLIENT
+    assert app.authority == f"https://login.microsoftonline.com/{TENANT}"
+
+
+def test_json_reports_the_token_and_when_it_expires():
+    code, out, _err, _ = run(["--server", SERVER, "--format", "json"], discovery(target()))
+
+    assert code == 0
+    body = json.loads(out)
+    assert body["access_token"] == "eyJ.device"
+    assert body["token_type"] == "Bearer"
+    assert isinstance(body["expires_on"], int)
+
+
+def test_a_cached_account_of_the_tenant_signs_in_silently():
+    def setup(app):
+        app.accounts = [
+            {"username": "a@other.example", "home_account_id": f"x.{OTHER_TENANT}"},
+            {"username": "dev@corp.example", "home_account_id": f"y.{TENANT}"},
+        ]
+        app.token_cache.id_tokens = [(f"x.{OTHER_TENANT}", OTHER_TENANT), (f"y.{TENANT}", TENANT)]
+        app.silent_result = {"access_token": "eyJ.silent", "expires_in": 3000}
+
+    code, out, err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
+
+    assert (code, out, err) == (0, "eyJ.silent", "")
+    app = FakeApp.instances[0]
+    assert app.device_flows == 0
+    assert app.silent_calls == [([f"{CLIENT}/.default"], app.accounts[1])]
+
+
+def test_an_expired_session_falls_back_to_a_device_code_sign_in():
+    def setup(app):
+        app.accounts = [{"username": "dev@corp.example", "home_account_id": f"y.{TENANT}"}]
+        app.token_cache.id_tokens = [(f"y.{TENANT}", TENANT)]
+
+    code, out, _err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
+
+    assert (code, out) == (0, "eyJ.device")
+    assert FakeApp.instances[0].device_flows == 1
+
+
+def test_a_server_without_entra_sign_in_says_so():
+    code, out, err, _ = run(["--server", SERVER], discovery())
+
+    assert code == 1
+    assert out == ""
+    assert "does not offer Microsoft Entra ID sign-in" in err
+
+
+def test_a_target_without_a_client_needs_one_on_the_command_line():
+    doc = discovery(target(client_id=None))
+    del doc["gateway_auth"]["entra"][0]["client_id"]
+
+    code, _out, err, _ = run(["--server", SERVER], doc)
+    assert code == 1
+    assert "--client-id" in err
+
+    code, out, _err, _ = run(["--server", SERVER, "--client-id", CLIENT, "--format", "raw"], doc)
+    assert (code, out) == (0, "eyJ.device")
+
+
+def test_several_tenants_need_an_issuer_choice():
+    other = target(
+        issuer=f"https://login.microsoftonline.com/{OTHER_TENANT}/v2.0", tenant_id=OTHER_TENANT
+    )
+    doc = discovery(target(), other)
+
+    code, _out, err, _ = run(["--server", SERVER], doc)
+    assert code == 1
+    assert "--issuer" in err and OTHER_TENANT in err
+
+    code, _out, _err, _ = run(["--server", SERVER, "--issuer", other["issuer"]], doc)
+    assert code == 0
+    assert FakeApp.instances[-1].authority == f"https://login.microsoftonline.com/{OTHER_TENANT}"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"issuer": f"https://evil.example/{TENANT}/v2.0"},
+        {"issuer": "https://login.microsoftonline.com/common/v2.0", "tenant_id": "common"},
+        {"tenant_id": OTHER_TENANT},
+    ],
+)
+def test_an_authority_that_is_not_a_pinned_entra_tenant_is_refused(bad):
+    code, out, err, _ = run(["--server", SERVER], discovery(target(**bad)))
+
+    assert code == 1
+    assert out == ""
+    assert "not a Microsoft Entra ID tenant" in err
+    assert FakeApp.instances == []
+
+
+def test_plain_http_is_refused_except_on_this_machine():
+    code, _out, err, opener = run(["--server", "http://aidome.example.com"], discovery(target()))
+    assert code == 1
+    assert "https" in err
+    assert opener.urls == []
+
+    code, _out, _err, _ = run(["--server", "http://localhost:8443"], discovery(target()))
+    assert code == 0
+
+
+def test_a_failed_sign_in_prints_no_token():
+    def setup(app):
+        app.device_result = {"error": "authorization_pending", "error_description": "AADSTS70016"}
+
+    code, out, err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
+
+    assert code == 1
+    assert out == ""
+    assert "Sign-in failed" in err and "AADSTS70016" in err
+
+
+def test_logout_forgets_the_accounts_of_that_tenant_only():
+    def setup(app):
+        app.accounts = [
+            {"username": "a@other.example", "home_account_id": f"x.{OTHER_TENANT}"},
+            {"username": "dev@corp.example", "home_account_id": f"y.{TENANT}"},
+        ]
+
+    def setup_tokens(app):
+        setup(app)
+        app.token_cache.id_tokens = [(f"x.{OTHER_TENANT}", OTHER_TENANT), (f"y.{TENANT}", TENANT)]
+
+    code, out, _err, _ = run(["--server", SERVER, "--logout"], discovery(target()), setup_tokens)
+
+    assert (code, out) == (0, "")
+    app = FakeApp.instances[0]
+    assert app.removed == [app.accounts[1]]
+    assert app.device_flows == 0
+
+
+def test_the_server_can_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("AIDOME_SERVER", SERVER)
+    code, out, _err, opener = run(["--format", "raw"], discovery(target()))
+
+    assert (code, out) == (0, "eyJ.device")
+    assert opener.urls == [f"{SERVER}/.well-known/aidome-client.json"]
+
+
+def test_a_guest_signed_in_to_the_tenant_is_reused_and_logged_out():
+    guest = {"username": "partner@home.example", "home_account_id": f"g.{OTHER_TENANT}"}
+
+    def setup(app):
+        app.accounts = [guest]
+        app.token_cache.id_tokens = [(guest["home_account_id"], TENANT)]
+        app.silent_result = {"access_token": "eyJ.guest", "expires_in": 3000}
+
+    code, out, _err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
+    assert (code, out) == (0, "eyJ.guest")
+    assert FakeApp.instances[-1].device_flows == 0
+
+    code, _out, _err, _ = run(["--server", SERVER, "--logout"], discovery(target()), setup)
+    assert code == 0
+    assert FakeApp.instances[-1].removed == [guest]
+
+
+SECOND_APP = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"
+
+
+def test_two_apps_in_one_tenant_are_told_apart_by_client_id():
+    second = target(client_id=SECOND_APP, scopes=[f"{SECOND_APP}/.default"])
+    doc = discovery(target(), second)
+    issuer = target()["issuer"]
+
+    code, _out, err, _ = run(["--server", SERVER, "--issuer", issuer], doc)
+    assert code == 1
+    assert "--client-id" in err and SECOND_APP in err
+
+    code, _out, _err, _ = run(
+        ["--server", SERVER, "--issuer", issuer, "--client-id", SECOND_APP], doc
+    )
+    assert code == 0
+    assert FakeApp.instances[-1].client_id == SECOND_APP
+
+    code, _out, _err, _ = run(["--server", SERVER, "--client-id", SECOND_APP], doc)
+    assert code == 0
+    assert FakeApp.instances[-1].client_id == SECOND_APP
+
+
+def test_the_china_cloud_authority_is_accepted():
+    china = target(issuer=f"https://login.chinacloudapi.cn/{TENANT}/v2.0")
+
+    code, _out, _err, _ = run(["--server", SERVER], discovery(china))
+
+    assert code == 0
+    assert FakeApp.instances[-1].authority == f"https://login.chinacloudapi.cn/{TENANT}"
+
+
+def test_a_discovery_document_that_is_not_an_object_is_refused():
+    code, out, err, _ = run(["--server", SERVER], ["not", "an", "object"])
+
+    assert code == 1
+    assert out == ""
+    assert "not a JSON discovery document" in err

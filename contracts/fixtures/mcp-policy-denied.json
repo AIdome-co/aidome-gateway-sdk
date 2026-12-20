@@ -1,0 +1,5 @@
+{
+  "jsonrpc": "2.0",
+  "id": "fixture-1",
+  "error": {"code": -32000, "message": "Policy denied: mcp:tools:call"}
+}

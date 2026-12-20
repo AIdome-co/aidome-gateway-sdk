@@ -1,0 +1,11 @@
+{
+  "id": "openrouter/vendor/qualified-model",
+  "object": "model",
+  "owned_by": "openrouter",
+  "pricing": {"prompt": "0.000001", "completion": "0", "input_cost_per_1k": 0.001, "output_cost_per_1k": 0},
+  "supported_parameters": ["tools", "temperature"],
+  "context_length": 32000,
+  "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+  "public_metadata": {"nested": ["kept"]},
+  "provider_configuration": {"authorization": "must-not-leak"}
+}
