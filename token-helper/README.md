@@ -49,9 +49,29 @@ export OPENAI_BASE_URL=https://<your-aidome-server>/v1
 export OPENAI_API_KEY="$(aidome-token --server https://<your-aidome-server> --format raw)"
 ```
 
-A token usually lasts about an hour. Run the command again when the tool reports
-an expired key. Tools that store a key once and never ask again are
-better served by a personal access token.
+## When the token expires
+
+The token the helper prints lasts about an hour; your identity provider decides
+exactly how long. Nothing renews a token a tool already holds. What renews it is
+running `aidome-token` again, and that is cheap:
+
+| You run `aidome-token` | What it does | You see |
+|---|---|---|
+| The first time | Device-code sign-in | A code to enter in the browser |
+| While the cached token is still valid | Prints the cached token, without calling the identity provider | Nothing |
+| After the token expired | Gets a new one with the cached refresh token | Nothing |
+| After your session ended (signed out, password changed, the admin revoked it, or it reached the limit your admin set) | Device-code sign-in again | A code to enter in the browser |
+
+So whether you have to do anything depends on how the tool gets its key:
+
+| How the tool gets its key | Renewal | What you do |
+|---|---|---|
+| Runs a command for each request, such as the AIdome SDKs' `token_provider` (below) | ✅ Automatic | Nothing, until your session ends |
+| Runs the command once at sign-in and saves the result, such as OpenCode's `opencode auth login` | Manual | Run `opencode auth login https://<your-aidome-server>` again when OpenCode reports an expired key. It finishes without a browser while your session lasts. |
+| Reads an environment variable you set, such as `OPENAI_API_KEY` | Manual | Set the variable again with `$(aidome-token …)` and restart the tool. Also silent while your session lasts. |
+
+A tool that stores a key once and never asks again, for an unattended job or a
+long-running service, is better served by a personal access token.
 
 ## Options
 
@@ -144,6 +164,10 @@ The app registration the helper signs in as needs:
   `scopes`.
 
 ## Use it from the Python SDK
+
+The SDK calls `token_provider` for every request, so each request runs
+`aidome-token`, which returns the cached token or renews it. The token never
+expires under a running program; only the end of your session needs you.
 
 ```python
 import subprocess
