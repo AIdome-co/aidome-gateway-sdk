@@ -98,10 +98,14 @@ from aidome_gateway import GatewayConfig
 server = "https://<your-aidome-server>"
 gateway = GatewayConfig(
     base_url=f"{server}/v1",
-    token_provider=lambda: subprocess.run(
-        ["aidome-token", "--server", server, "--format", "raw"],
-        check=True, capture_output=True, text=True,
-    ).stdout,
+    token_provider=lambda: (
+        subprocess.run(
+            ["aidome-token", "--server", server, "--format", "raw"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    ),
 )
 ```
 
