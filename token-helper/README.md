@@ -16,7 +16,7 @@ aidome-token --server https://<your-aidome-server> --format raw
 
 ## Install
 
-Requires Python 3.10 or later. The package is not published yet; from a
+Requires Python 3.11 or later. The package is not published yet; from a
 checkout of this repository:
 
 ```sh

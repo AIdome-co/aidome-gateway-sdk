@@ -24,7 +24,7 @@ The Node SBOM contains nine runtime components and SPDX identifiers from `packag
 | `@babel/runtime==7.29.20`, `@stablelib/base64==1.0.1`, `json-schema-to-ts==3.1.1`, `standardwebhooks==1.3.0`, `ts-algebra==2.0.0` | MIT |
 | `fast-sha256==1.3.0` | Unlicense |
 
-The `aidome-token` helper ([SBOM](../../sbom/token-helper.cdx.json)) is a separate package with its own lockfile. Its runtime graph has 12 components; licenses were read from the installed package metadata:
+The `aidome-token` helper ([SBOM](../../sbom/token-helper.cdx.json)) is a separate package with its own lockfile. Its runtime graph has 11 components; licenses were read from the installed package metadata:
 
 | `aidome-token` runtime component(s) | Declared license metadata |
 |---|---|
@@ -32,9 +32,8 @@ The `aidome-token` helper ([SBOM](../../sbom/token-helper.cdx.json)) is a separa
 | `cffi==2.1.1` | MIT-0 |
 | `requests==2.34.2` | Apache-2.0 |
 | `cryptography==51.0.1` | Apache-2.0 OR BSD-3-Clause |
-| `idna==3.22`, `pycparser==3.11` (Python 3.10) / `pycparser==3.12` (later) | BSD-3-Clause |
+| `idna==3.22`, `pycparser==3.12` | BSD-3-Clause |
 | `certifi==2026.11.20` | MPL-2.0 |
-| `typing-extensions==4.16.0` | PSF-2.0 |
 
 ## Review status
 
