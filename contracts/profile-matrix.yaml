@@ -99,3 +99,11 @@ profiles:
     fixture_status: NOT_SUPPORTED
     live_status: BLOCKED
     notes: Route presence only; no SDK helpers or full provider/profile qualification claimed.
+  - operation: client_discovery.entra_sign_in_target
+    language: aidome-token
+    method: GET
+    path: /.well-known/aidome-client.json
+    source_status: BLOCKED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: gateway_auth.entra is in review in Core (AIdome-co/aidome-core#3990), not on the pinned Core main. Fixture client-discovery-entra.json; separate aidome-token package (ADR-003).

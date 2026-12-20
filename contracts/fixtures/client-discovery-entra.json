@@ -1,0 +1,14 @@
+{
+  "api_base": "https://gateway.example.test",
+  "gateway_auth": {
+    "protected_resource_metadata": "https://gateway.example.test/.well-known/oauth-protected-resource",
+    "entra": [
+      {
+        "issuer": "https://login.microsoftonline.com/3c8e5a1d-4b2f-4e6a-9d7c-1f0b2a3e4d5c/v2.0",
+        "tenant_id": "3c8e5a1d-4b2f-4e6a-9d7c-1f0b2a3e4d5c",
+        "client_id": "6e1f4c2a-0b5d-4e8f-9a3c-7d2b1e0f9c8a",
+        "scopes": ["6e1f4c2a-0b5d-4e8f-9a3c-7d2b1e0f9c8a/.default"]
+      }
+    ]
+  }
+}

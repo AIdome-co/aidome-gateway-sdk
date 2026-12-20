@@ -4,6 +4,8 @@ Each client requires an explicit base URL and token provider. Gateway inference 
 
 Use HTTPS for installed environments. Plain HTTP is accepted only when `allow_insecure_loopback` / `allowInsecureLoopback` is explicitly enabled for a loopback fixture. URL user info, query strings, fragments, and traversal segments are rejected. Redirects are not followed; authorization and cookies are not sent to another origin. Python accepts an `ssl.SSLContext` for private trust roots. Node callers can inject a fetch implementation configured with their private CA; default Node fetch uses the system trust store.
 
+For Microsoft Entra ID sign-in, the separate [`aidome-token`](../token-helper/README.md) command signs the developer in and prints a Gateway token; pass a `token_provider` that runs it. The SDK package itself still never signs in or caches tokens.
+
 Keep credentials separate by role:
 
 | Client | Base | Credential |

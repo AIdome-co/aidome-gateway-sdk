@@ -73,6 +73,10 @@ mcp.close()
 
 The client adds typed rerank, FIM, FIM SSE and model-info helpers. MCP remains a stateless Core JSON-RPC facade with typed tool annotations; annotations are descriptive hints and never authorize tool execution. Core at the verified pin does not implement session headers, GET streams, termination or protocol negotiation, so an official session client is blocked pending Core work. See [MCP limitations](docs/mcp.md).
 
+## Microsoft Entra ID sign-in (`aidome-token`)
+
+[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID account and prints a Gateway access token for coding tools and for a `token_provider`. It depends on MSAL and keeps an encrypted token cache, which the SDK itself never does. See [ADR-003](docs/internal/adr/ADR-003-entra-token-helper.md).
+
 ## Current evidence and boundaries
 
 Source inspection pins this candidate to Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6`. Deterministic fixtures cover local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
@@ -85,5 +89,6 @@ Source inspection pins this candidate to Core `7d544db37af0330fb2cf2e704f0a858f3
 | MCP Streamable HTTP session transport | `PARTIAL`; session lifecycle absent in pinned Core |
 | Files, batches, media, completions, videos | Routes exist; this SDK does not claim feature/provider qualification |
 | Decision and governed vector stores | Not exposed; source/Jira prerequisites remain unqualified |
+| Entra sign-in target in client discovery (`aidome-token`) | Fixture tests; Core change in review; live Entra qualification blocked |
 
 See [compatibility](docs/compatibility.md), [migration notes](docs/migration-0.2.md), [security notes](docs/security.md), [errors](docs/errors.md), and [contributing](CONTRIBUTING.md). This prerelease is not a product entitlement and does not provide an AIdome Gateway.
