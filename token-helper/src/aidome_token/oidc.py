@@ -71,7 +71,7 @@ def check_issuer(provider: str, issuer: str) -> str:
     elif provider == "keycloak" and "/realms/" not in path:
         reason = "is not a Keycloak realm (/realms/<name>)"
     if reason:
-        raise OIDCError(f"The server's sign-in issuer {issuer!r} {reason}; refusing to sign in.")
+        raise OIDCError(f"The sign-in issuer {issuer!r} {reason}; refusing to sign in.")
     return issuer
 
 
@@ -244,6 +244,7 @@ def _browser_flow(
     opener: Callable[..., Any],
     stderr: TextIO,
     browser: loopback.Browser,
+    port: int | None = None,
 ) -> dict[str, Any]:
     try:
         code, redirect_uri, verifier = loopback.wait_for_code(
@@ -252,7 +253,7 @@ def _browser_flow(
             issuer=issuer,
             browser=browser,
             stderr=stderr,
-            port=loopback.REDIRECT_PORT,
+            port=loopback.REDIRECT_PORT if port is None else port,
         )
     except loopback.PortInUse:
         raise
@@ -328,8 +329,18 @@ def sign_in(
             body = {}  # the session ended, or the refresh carries no token of this kind
     if not body and browser and provider != "google" and "authorization_endpoint" in endpoints:
         try:
+            # A server-registered client names its callback port; others use ours.
+            port = target.get("redirect_port")
             body = _browser_flow(
-                endpoints, issuer, client_id, scopes, client_secret, opener, stderr, browser
+                endpoints,
+                issuer,
+                client_id,
+                scopes,
+                client_secret,
+                opener,
+                stderr,
+                browser,
+                port if isinstance(port, int) else None,
             )
         except loopback.PortInUse as exc:
             print(f"{exc} Signing in with a device code instead.", file=stderr, flush=True)

@@ -26,5 +26,5 @@ All three support the OAuth 2.0 Device Authorization Grant (RFC 8628) and publis
 ## Consequences
 
 - One command covers every identity provider Core trusts for the gateway.
-- Core must publish `gateway_auth.oidc` before developers at Google, Okta or Keycloak companies can use the helper; until then the helper says the server offers no single sign-on.
+- Core must publish `gateway_auth.oidc` before developers at Google, Okta or Keycloak companies can use the helper without naming the issuer; until then they pass it on the command line ([ADR-006](ADR-006-issuer-from-config.md)).
 - Google sign-in needs one extra value from the admin. An Okta tenant that has only the org authorization server cannot use the helper.

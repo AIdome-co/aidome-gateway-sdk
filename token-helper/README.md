@@ -33,10 +33,50 @@ checkout of this repository:
 pipx install ./token-helper
 ```
 
+Customers get an offline bundle from AIdome until then: a zip with the wheel, every
+dependency pinned by hash, and installers for macOS, Linux and Windows that their
+IT can push with an MDM. AIdome engineers build it with `make bundle-token-helper`;
+see [Package `aidome-token` for a customer](../docs/token-helper-manual-distribution.md).
+
 This is a separate package from `aidome-gateway-sdk`. The SDK never signs in or
 caches tokens; this helper does both, so it ships on its own.
 
 ## Use it with a coding tool
+
+### Set up every tool in one step
+
+`aidome-token setup` signs you in once, then sets up each of these tools it
+finds on your machine to run the helper itself, so the token renews on its own:
+**Codex**, **OpenCode 2.x**, **Goose**, **Hermes** and **Claude Code**.
+
+```sh
+aidome-token setup --server https://<your-aidome-server> --model <model-id>
+```
+
+For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
+<client-id>` (and `--scopes` if your admin gives you scopes). Replace
+`<model-id>` with a model your AIdome admin enabled.
+
+| Tool | File it writes | What it keeps |
+|---|---|---|
+| Codex | `$CODEX_HOME/config.toml`, else `~/.codex/config.toml` | Your other settings; AIdome becomes the default `model_provider` |
+| OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider |
+| Goose | `custom_providers/aidome.json` in `~/.config/goose`, `%APPDATA%\Block\goose\config` on Windows, or `$GOOSE_PATH_ROOT/config` | Its own file |
+| Hermes | `config.yaml` in `$HERMES_HOME`, else `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows | Your other settings and providers; adds or replaces `aidome` |
+| Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` (`%USERPROFILE%\.claude` on Windows) | Your other settings; sets `apiKeyHelper`, `env.ANTHROPIC_BASE_URL` and `model` |
+
+- Each changed file is first copied next to itself as
+  `<file>.aidome-backup-<time>`.
+- If sign-in fails, nothing is changed. A file it cannot edit safely (an
+  `opencode.jsonc` or Claude Code `settings.json` with comments, a Hermes `providers` block on one line or
+  not indented by two spaces, or an unreadable `config.toml`) is left as it
+  was and reported with `!!`; add the settings below to it by hand.
+- `--tool codex` (repeatable) sets up only the tools you name.
+  `--no-sign-in` writes the settings without signing in, for a script that
+  runs before the user does, such as an MDM login script.
+- The settings carry the `aidome-token` command, never a token.
+
+### One tool at a time
 
 **OpenCode** finds the helper by itself:
 
@@ -44,7 +84,7 @@ caches tokens; this helper does both, so it ships on its own.
 opencode auth login https://<your-aidome-server>
 ```
 
-**Codex, Goose and Hermes** run the helper themselves and renew the token on
+**Codex, Goose, Hermes and Claude Code** run the helper themselves and renew the token on
 their own; see [Tools that run the helper for you](#tools-that-run-the-helper-for-you).
 
 **Any tool that reads an OpenAI base URL and API key**:
@@ -73,7 +113,7 @@ So whether you have to do anything depends on how the tool gets its key:
 | How the tool gets its key | Renewal | What you do |
 |---|---|---|
 | Runs a command for each request, such as the AIdome SDKs' `token_provider` (below) | ✅ Automatic | Nothing, until your session ends |
-| Runs a command on a timer and after a rejected key, such as Codex, Goose and Hermes ([set up below](#tools-that-run-the-helper-for-you)) | ✅ Automatic | Nothing, until your session ends |
+| Runs a command on a timer and after a rejected key, such as Codex, Goose, Hermes and Claude Code ([set up below](#tools-that-run-the-helper-for-you)) | ✅ Automatic | Nothing, until your session ends |
 | Runs the command once at sign-in and saves the result, such as OpenCode's `opencode auth login` | Manual | Run `opencode auth login https://<your-aidome-server>` again when OpenCode reports an expired key. It finishes without a browser while your session lasts. |
 | Reads an environment variable you set, such as `OPENAI_API_KEY` | Manual | Set the variable again with `$(aidome-token …)` and restart the tool. Also silent while your session lasts. |
 
@@ -82,7 +122,8 @@ long-running service, is better served by a personal access token.
 
 ### Tools that run the helper for you
 
-These tools run `aidome-token` in the background and give it only a few seconds
+[`aidome-token setup`](#set-up-every-tool-in-one-step) writes the settings
+below for you. These tools run `aidome-token` in the background and give it only a few seconds
 to answer, too short to sign in. **Run it once in a terminal first** so a
 sign-in is cached:
 
@@ -144,6 +185,87 @@ providers:
     key_cmd: "aidome-token --server https://<your-aidome-server> --client-name hermes --format json"
 ```
 
+**Claude Code** (`~/.claude/settings.json`). Claude Code runs `apiKeyHelper`
+through your shell, sends what it prints as both `Authorization: Bearer` and
+`x-api-key`, and runs it again every 5 minutes, after the gateway rejects the
+token, and when the cached token has expired
+([Claude Code docs](https://code.claude.com/docs/en/llm-gateway-connect#rotate-credentials-with-apikeyhelper)).
+The base URL has no `/v1`; Claude Code adds `/v1/messages`.
+
+| Setting | Value |
+|---|---|
+| `apiKeyHelper` | `aidome-token --server https://<your-aidome-server> --format raw` |
+| `env.ANTHROPIC_BASE_URL` | `https://<your-aidome-server>` |
+| `model` | `<model-id>` |
+
+If you are also signed in to claude.ai, Claude Code warns that two credentials
+are set; run `/logout` in Claude Code to use the gateway.
+
+## When the server does not list your identity provider
+
+The server lists the identity providers it offers sign-in for in its discovery
+document. Until it lists yours, your AIdome admin gives you the issuer and the
+app (client) ID, and you add them to the command:
+
+```sh
+aidome-token --server https://<your-aidome-server> \
+  --issuer https://<your-keycloak>/realms/<realm> \
+  --client-id <client-id> --format raw
+```
+
+- **Every tool's command takes the same flags.** In the Codex and Goose `args`
+  above, and in the Hermes `key_cmd`, add `"--issuer", "<issuer>",
+  "--client-id", "<client-id>"` after the server.
+- **The helper works out the provider from the issuer:** an Entra sign-in host
+  is Entra ID, `https://accounts.google.com` is Google, `/oauth2/<id>` or an
+  Okta domain is Okta, `/realms/<name>` is Keycloak, and anything else is a
+  generic OpenID Connect provider. The same checks apply as for an issuer the
+  server lists (see [What it trusts](#what-it-trusts)).
+- **Scopes:** `--scopes` replaces the defaults, separated by spaces or commas.
+  Entra ID defaults to `<client-id>/.default`; ask your admin for the scope if
+  the gateway app's audience is not its client ID (for example
+  `api://<app>/.default`). Google, Okta and Keycloak keep the defaults
+  described in [For the AIdome admin](#for-the-aidome-admin).
+- **An issuer the server lists wins:** its client and scopes from the server are
+  used, and `--scopes` is ignored for it.
+- The gateway still accepts only tokens from issuers your admin trusts. Naming
+  an issuer here does not make the gateway trust it.
+
+Your IT team can push these commands to managed machines with the tool
+configuration, so nobody types them.
+
+**OpenCode** runs the helper itself through a `command` identity. It reruns the
+command when the 5 minutes OpenCode keeps a raw token are up (`opencode.json`):
+
+```json
+{
+  "identities": {
+    "aidome": {
+      "type": "command",
+      "name": "AIdome",
+      "command": [
+        "aidome-token", "--server", "https://<your-aidome-server>",
+        "--issuer", "<issuer>", "--client-id", "<client-id>", "--format", "raw"
+      ]
+    }
+  },
+  "providers": {
+    "aidome": {
+      "name": "AIdome",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://<your-aidome-server>/v1" },
+      "discovery": { "format": "openrouter", "path": "/v1/models" },
+      "identity": "aidome"
+    }
+  }
+}
+```
+
+This is the OpenCode 2.x format; `identities` is there in 2.6.6, the version
+this was checked against. OpenCode 1.x has no `identities`: use
+`opencode auth login` above, which works only for an identity provider the
+server lists.
+
 ## Options
 
 | Option | Meaning |
@@ -152,11 +274,21 @@ providers:
 | `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
 | `--client-name NAME` | Gateway client label (default `aidome-token`); use a distinct value per tool to isolate PAT reuse. |
 | `--refresh` | Force a fresh exchange and rotate this device's PAT. `AIDOME_FORCE_REFRESH=1` does the same. |
-| `--issuer URL` | Which issuer to use when the server offers several. |
+| `--issuer URL` | Which issuer to use when the server offers several, or, with `--client-id`, one it does not list ([see above](#when-the-server-does-not-list-your-identity-provider)). |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
+| `--scopes LIST` | For an issuer the server does not list: the scopes to request, separated by spaces or commas. |
 | `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
 | `--device-code` | Sign in with a code entered in a browser on any device, instead of opening one here. The default where no browser can be opened: over SSH, or on Linux without a display. |
 | `--logout` | Forget the cached sign-in for that issuer and client. |
+
+`aidome-token setup` takes `--server`, `--issuer`, `--client-id` and `--scopes`
+as above, plus:
+
+| Option | Meaning |
+|---|---|
+| `--model ID` | Required. The model each tool uses by default. |
+| `--tool NAME` | `codex`, `opencode`, `goose` or `hermes`; repeat for several. Default: every one installed. |
+| `--no-sign-in` | Write the settings without signing in first. |
 
 Google sign-in also needs the client secret of the Google OAuth client, which
 the server never publishes. Your AIdome admin gives it to you; set it in
@@ -167,7 +299,14 @@ the server never publishes. Your AIdome admin gives it to you; set it in
 - The issuer, the app to sign in as and the scopes come from the server's
   public discovery document, `https://<your-aidome-server>/.well-known/aidome-client.json`:
   `gateway_auth.entra` for Entra ID, `gateway_auth.oidc` for the others
-  (`provider`, `issuer`, `client_id`, optional `scopes`).
+  (`provider`, `issuer`, `client_id`, optional `scopes`), or from `--issuer`,
+  `--client-id` and `--scopes` for an issuer the server does not list.
+- `gateway_auth.oauth_client`, when the server publishes one, links the shared
+  public client it registers for coding tools (`issuer`, `client_id`,
+  `scopes`, `redirect_uri`). It is read only from the server's own origin, and
+  used only as a public client with PKCE (S256), the authorization code flow
+  and a `http://127.0.0.1:<port>/callback` redirect; browser sign-in then
+  listens on that port. An Entra ID client there is left to `gateway_auth.entra`.
 - Entra ID: it signs in only at a Microsoft Entra sign-in host, with a tenant
   ID (never `common` or `organizations`).
 - Google: only at `https://accounts.google.com`. Okta: only at a custom
@@ -184,8 +323,9 @@ the server never publishes. Your AIdome admin gives it to you; set it in
 - It refuses a plain `http` AIdome server except for `localhost`.
 - After sign-in, discovery controls the exchange: when it advertises
   `cli_exchange: true` (at the top level or under `gateway_auth`), the helper
-  sends the IdP token and a stable hashed device ID to the exchange endpoint.
-  It caches the returned PAT securely per server and client name. If discovery
+  posts the IdP token, `client_name` and stable hashed `device_id` to
+  `/api/client/v1/cli/exchange/`. It caches the returned PAT securely per server
+  and client name, reusing it while more than an hour remains. If discovery
   lacks the marker, it prints the raw IdP token for older Core versions. If
   discovery returns 404 or is unreachable, explicitly provide `--issuer` and
   `--client-id` to use the same legacy behavior. An unreachable exchange uses
@@ -224,6 +364,10 @@ The app registration the helper signs in as needs:
   port, which MSAL picks.
 - **Allow public client flows** set to *Yes* (Authentication blade), for the
   device code sign-in.
+- Sign-in failing with `AADSTS7000218` (Entra asks for a client secret) means
+  one of the two above is missing: `http://localhost` is a **Web** redirect URI
+  instead of a mobile and desktop one, or public client flows are off. The
+  helper names which one.
 - `api.requestedAccessTokenVersion` set to `2` in the app manifest, so Entra
   issues tokens whose issuer is `https://login.microsoftonline.com/<tenant>/v2.0`.
 - If the trusted issuer pins the authorized party (`azp`), that app's ID is
@@ -265,31 +409,38 @@ The app registration the helper signs in as needs:
   issuer expects.
 - To request more scopes than `openid`, list them in the discovery entry's
   `scopes`.
+- If the server publishes a shared client for coding tools
+  (`gateway_auth.oauth_client`), `aidome-token` signs in as that client on the
+  callback port it names, so you do not need a client of your own. That client
+  has no device-code sign-in, so where no browser can be opened, use a client
+  of your own as above.
 
-## Use it from the Python SDK
+## Use it from the SDK
 
-The SDK calls `token_provider` for every request, so each request runs
-`aidome-token`, which returns the cached token or renews it. The token never
-expires under a running program; only the end of your session needs you.
+`aidome_token_provider()` (Python) and `aidomeTokenProvider()` (TypeScript) run
+`aidome-token --format json` on the first request and keep the token in memory
+until a minute before it expires, then run it again. The helper renews silently
+from its own cache, so a browser opens only when your sign-in has ended. Its
+prompts go to your terminal; errors never include the token. Leave out the
+server to use `AIDOME_SERVER`.
 
 ```python
-import subprocess
-
-from aidome_gateway import GatewayConfig
+from aidome_gateway import GatewayConfig, aidome_token_provider
 
 server = "https://<your-aidome-server>"
-gateway = GatewayConfig(
-    base_url=f"{server}/v1",
-    token_provider=lambda: (
-        subprocess.run(
-            ["aidome-token", "--server", server, "--client-name", "python-sdk", "--format", "raw"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-    ),
-)
+gateway = GatewayConfig(f"{server}/v1", aidome_token_provider(server))
 ```
+
+```ts
+import { GatewayConfig, aidomeTokenProvider } from "@aidome/gateway-sdk";
+
+const server = "https://<your-aidome-server>";
+const gateway = new GatewayConfig({ baseURL: `${server}/v1`, tokenProvider: aidomeTokenProvider({ server }) });
+```
+
+Pass `extra_args` / `extraArgs` for flags such as `--device-code` or `--issuer`.
+The TypeScript provider is synchronous, so the first request waits for the
+sign-in; sign in once with `aidome-token` before starting a server process.
 
 ## Development
 

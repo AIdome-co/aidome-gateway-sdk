@@ -520,6 +520,56 @@ def test_a_failed_sign_in_prints_no_token():
     assert "Sign-in failed" in err and "AADSTS70016" in err
 
 
+CONFIDENTIAL = (
+    "AADSTS7000218: The request body must contain the following parameter: "
+    "'client_assertion' or 'client_secret'."
+)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"error": "invalid_client", "error_description": CONFIDENTIAL},
+        {"error": "invalid_client", "error_description": "elsewhere", "error_codes": [7000218]},
+    ],
+)
+def test_device_code_on_a_confidential_app_says_to_allow_public_client_flows(failure):
+    def setup(app):
+        app.device_result = failure
+
+    code, out, err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
+
+    assert code == 1
+    assert out == ""
+    assert "Allow public client flows to Yes" in err
+    assert "Mobile and desktop" not in err
+
+
+def test_a_browser_sign_in_on_a_web_redirect_says_to_move_it_to_desktop():
+    def setup(app):
+        app.interactive_result = {"error": "invalid_client", "error_description": CONFIDENTIAL}
+
+    code, out, err, _ = run(
+        ["--server", SERVER], discovery(target()), setup, browser=lambda url: True
+    )
+
+    assert code == 1
+    assert out == ""
+    assert "AADSTS7000218" in err
+    assert "from Web to Mobile and desktop applications" in err
+    assert "Allow public client flows" not in err
+
+
+def test_other_device_code_failures_get_no_public_client_hint():
+    def setup(app):
+        app.device_result = {"error": "expired_token", "error_description": "AADSTS70020"}
+
+    _code, _out, err, _ = run(["--server", SERVER], discovery(target()), setup)
+
+    assert "AADSTS70020" in err
+    assert "public client" not in err
+
+
 def test_logout_forgets_the_accounts_of_that_tenant_only():
     def setup(app):
         app.accounts = [
@@ -663,3 +713,113 @@ def test_a_failed_browser_sign_in_says_which_redirect_uri_to_register():
     assert "AADSTS50011" in err
     assert "http://localhost" in err
     assert "--device-code" in err
+
+
+# An issuer the server does not list, named with --issuer and --client-id.
+
+ISSUER = f"https://login.microsoftonline.com/{TENANT}/v2.0"
+
+
+def test_an_issuer_the_server_does_not_list_signs_in_with_the_client_id_given():
+    code, out, err, _ = run(
+        ["--server", SERVER, "--issuer", ISSUER + "/", "--client-id", CLIENT],
+        discovery(),
+        browser=object(),
+    )
+
+    assert (code, out) == (0, "aid_pat_fixture"), err
+    app = FakeApp.instances[-1]
+    assert app.client_id == CLIENT
+    assert app.authority == f"https://login.microsoftonline.com/{TENANT}"
+    assert app.interactive_calls[0][0] == [f"{CLIENT}/.default"]
+
+
+def test_scopes_given_on_the_command_line_replace_the_entra_default():
+    code, _out, err, _ = run(
+        [
+            "--server",
+            SERVER,
+            "--issuer",
+            ISSUER,
+            "--client-id",
+            CLIENT,
+            "--scopes",
+            "api://aidome-gateway/.default",
+        ],
+        discovery(),
+        browser=object(),
+    )
+
+    assert code == 0, err
+    assert FakeApp.instances[-1].interactive_calls[0][0] == ["api://aidome-gateway/.default"]
+
+
+def test_an_issuer_the_server_lists_keeps_the_server_s_scopes():
+    code, _out, err, _ = run(
+        ["--server", SERVER, "--issuer", ISSUER, "--client-id", CLIENT, "--scopes", "x/.default"],
+        discovery(target()),
+        browser=object(),
+    )
+
+    assert code == 0, err
+    assert FakeApp.instances[-1].interactive_calls[0][0] == [f"{CLIENT}/.default"]
+
+
+def test_an_issuer_the_server_does_not_list_needs_a_client_id():
+    code, out, err, _ = run(
+        ["--server", SERVER, "--issuer", ISSUER],
+        discovery(
+            target(
+                issuer=f"https://login.microsoftonline.com/{OTHER_TENANT}/v2.0",
+                tenant_id=OTHER_TENANT,
+            )
+        ),
+    )
+
+    assert (code, out) == (1, "")
+    assert "offers no sign-in for issuer" in err and "--client-id" in err
+    assert FakeApp.instances == []
+
+
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "https://login.microsoftonline.com/common/v2.0",
+        f"https://login.microsoftonline.com/{TENANT}",
+        f"http://login.microsoftonline.com/{TENANT}/v2.0",
+    ],
+)
+def test_a_named_entra_issuer_must_be_a_pinned_tenant(issuer):
+    code, out, err, _ = run(
+        ["--server", SERVER, "--issuer", issuer, "--client-id", CLIENT], discovery()
+    )
+
+    assert (code, out) == (1, "")
+    assert "not a Microsoft Entra ID tenant" in err
+    assert FakeApp.instances == []
+
+
+@pytest.mark.parametrize(
+    ("issuer", "provider"),
+    [
+        (ISSUER, "entra"),
+        ("https://login.microsoftonline.us/x/v2.0", "entra"),
+        ("https://accounts.google.com", "google"),
+        ("https://idp.example.com/oauth2/aus1a2b3c", "okta"),
+        ("https://corp.okta.com", "okta"),
+        ("https://corp.oktapreview.com/oauth2/default", "okta"),
+        ("https://sso.example.com/realms/corp", "keycloak"),
+        ("https://sso.example.com", "oidc"),
+    ],
+)
+def test_the_provider_of_a_named_issuer_comes_from_its_url(issuer, provider):
+    assert cli.provider_for(issuer) == provider
+
+
+def test_scopes_split_on_spaces_and_commas():
+    assert cli.parse_scopes(" openid, profile  offline_access,") == [
+        "openid",
+        "profile",
+        "offline_access",
+    ]
+    assert cli.parse_scopes(None) == []

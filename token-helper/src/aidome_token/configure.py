@@ -1,0 +1,304 @@
+"""``aidome-token setup``: point the installed coding tools at the AI Gateway.
+
+Writes Codex, OpenCode 2.x, Goose, Hermes and Claude Code settings so that each tool runs
+``aidome-token`` itself and renews the token on its own. Each file is the
+tool's own per-user file, in the place the tool reads it; settings the user
+already has are kept, and the old file is copied next to it first.
+
+Nothing here reads or writes a token. The settings carry only the command.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TOOLS = ("codex", "opencode", "goose", "hermes", "claude")
+HELPER = "aidome-token"
+
+
+class SetupError(Exception):
+    """A tool's file could not be updated safely; the file is left as it was."""
+
+
+@dataclass
+class Machine:
+    """Where the tools keep their files. Tests replace every part."""
+
+    home: Path
+    environ: Mapping[str, str]
+    windows: bool = sys.platform == "win32"
+    which: Callable[[str], str | None] = shutil.which
+    stamp: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S"))
+    run: Callable[[Sequence[str]], str] = field(default=lambda cmd: _output(cmd))
+
+    @classmethod
+    def current(cls) -> Machine:
+        return cls(home=Path.home(), environ=os.environ)
+
+    def env_path(self, name: str) -> Path | None:
+        value = self.environ.get(name, "").strip()
+        return Path(value) if value else None
+
+
+def _output(cmd: Sequence[str]) -> str:
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            list(cmd), capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout
+
+
+def _write(machine: Machine, path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        backup = path.with_name(f"{path.name}.aidome-backup-{machine.stamp}")
+        n = 0
+        while backup.exists():  # never overwrite an earlier backup
+            n += 1
+            backup = path.with_name(f"{path.name}.aidome-backup-{machine.stamp}-{n}")
+        shutil.copy2(path, backup)
+    path.write_text(text, encoding="utf-8")
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+# --- Codex -----------------------------------------------------------------------
+# $CODEX_HOME/config.toml, else ~/.codex/config.toml, on every platform.
+
+
+def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+    path = (machine.env_path("CODEX_HOME") or machine.home / ".codex") / "config.toml"
+    kept: list[str] = []
+    top = True
+    skip = False
+    for line in _read(path).splitlines():
+        header = re.match(r"\s*\[+\s*([^\]]+?)\s*\]+", line)
+        if header:
+            top = False
+            name = header.group(1).replace('"', "")
+            skip = name == "model_providers.aidome" or name.startswith("model_providers.aidome.")
+        if skip or (top and re.match(r"\s*(model|model_provider)\s*=", line)):
+            continue
+        kept.append(line)
+    rest = "\n".join(kept).strip("\n")
+    text = (
+        f'model_provider = "aidome"\nmodel = {json.dumps(model)}\n'
+        + (f"{rest}\n" if rest else "")
+        + "\n[model_providers.aidome]\n"
+        'name = "AIdome"\n'
+        f"base_url = {json.dumps(server + '/v1')}\n"
+        'wire_api = "responses"\n\n'
+        "[model_providers.aidome.auth]\n"
+        f"command = {json.dumps(HELPER)}\n"
+        f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
+    )
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise SetupError(f"{path} could not be read as TOML ({exc}); fix it, then rerun") from exc
+    _write(machine, path, text)
+    return path
+
+
+# --- OpenCode 2.x ------------------------------------------------------------------
+# The global config: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode, on every
+# platform. OpenCode 1.x has no command identity.
+
+
+def opencode(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+    executable = machine.which("opencode")
+    if executable is None:
+        raise SetupError("OpenCode is not installed")
+    version = re.search(r"(\d+)\.\d+", machine.run([executable, "--version"]))
+    if not version or int(version.group(1)) < 2:
+        raise SetupError("OpenCode 1.x cannot run the helper; update to 2.x or use a PAT")
+    base = (machine.env_path("XDG_CONFIG_HOME") or machine.home / ".config") / "opencode"
+    path = next(
+        (p for p in (base / "opencode.jsonc", base / "opencode.json") if p.exists()),
+        base / "opencode.json",
+    )
+    try:
+        doc = json.loads(_read(path) or "{}")
+    except json.JSONDecodeError as exc:
+        raise SetupError(
+            f"{path} has comments or is not plain JSON; add the AIdome identity by hand"
+        ) from exc
+    if not isinstance(doc, dict):
+        raise SetupError(f"{path} is not a JSON object")
+    doc.setdefault("$schema", "https://opencode.ai/config.json")
+    doc.setdefault("identities", {})["aidome"] = {
+        "type": "command",
+        "name": "AIdome",
+        "command": [HELPER, *args],
+    }
+    doc.setdefault("providers", {})["aidome"] = {
+        "name": "AIdome",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": server + "/v1"},
+        "discovery": {"format": "openrouter", "path": "/v1/models"},
+        "identity": "aidome",
+    }
+    _write(machine, path, json.dumps(doc, indent=2) + "\n")
+    return path
+
+
+# --- Goose -------------------------------------------------------------------------
+# custom_providers/ under Goose's config dir: $GOOSE_PATH_ROOT/config, else
+# %APPDATA%\Block\goose\config on Windows, else $XDG_CONFIG_HOME/goose or
+# ~/.config/goose (macOS included).
+
+
+def goose(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+    root = machine.env_path("GOOSE_PATH_ROOT")
+    if root and root.is_absolute():
+        base = root / "config"
+    elif machine.windows:
+        appdata = machine.env_path("APPDATA") or machine.home / "AppData" / "Roaming"
+        base = appdata / "Block" / "goose" / "config"
+    else:
+        base = (machine.env_path("XDG_CONFIG_HOME") or machine.home / ".config") / "goose"
+    path = base / "custom_providers" / "aidome.json"
+    doc = {
+        "name": "aidome",
+        "engine": "openai",
+        "display_name": "AIdome",
+        "base_url": server + "/v1/chat/completions",
+        "models": [{"name": model, "context_limit": 128000}],
+        "requires_auth": True,
+        "auth": {"command": HELPER, "args": args, "refresh_interval": 300},
+    }
+    _write(machine, path, json.dumps(doc, indent=2) + "\n")
+    return path
+
+
+# --- Hermes ------------------------------------------------------------------------
+# $HERMES_HOME/config.yaml, else %LOCALAPPDATA%\hermes on Windows, else ~/.hermes.
+# Hermes reads the expiry from JSON output, so its command asks for --format json.
+
+
+def hermes(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+    home = machine.env_path("HERMES_HOME")
+    if not home:
+        if machine.windows:
+            local = machine.env_path("LOCALAPPDATA") or machine.home / "AppData" / "Local"
+            home = local / "hermes"
+        else:
+            home = machine.home / ".hermes"
+    path = home / "config.yaml"
+    command = " ".join([HELPER, *("json" if a == "raw" else a for a in args)])
+    block = (
+        "  aidome:\n"
+        f"    base_url: {json.dumps(server + '/v1')}\n"
+        "    api_mode: chat_completions\n"
+        f"    model: {json.dumps(model)}\n"
+        f"    key_cmd: {json.dumps(command)}\n"
+    )
+    old = _read(path)
+    lines = old.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if re.match(r"providers:", line)), None)
+    if start is None:
+        text = old.rstrip("\n") + ("\n\n" if old.strip() else "") + "providers:\n" + block
+    else:
+        if not re.fullmatch(r"providers:[ \t]*(\{[ \t]*\})?[ \t]*(#.*)?\n?", lines[start]):
+            raise SetupError(f"{path} writes providers on one line; add the AIdome block by hand")
+        end = start + 1  # the providers block runs while lines are indented or blank
+        while end < len(lines) and (lines[end].startswith((" ", "\t")) or not lines[end].strip()):
+            end += 1
+        body = [line for line in _without_entry(lines[start + 1 : end], "aidome")]
+        indent = next((re.match(r"[ \t]+", ln) for ln in body if ln.strip()), None)
+        if indent and indent.group(0) != "  ":
+            raise SetupError(f"{path} indents providers differently; add the AIdome block by hand")
+        text = "".join([*lines[:start], "providers:\n", block, *body, *lines[end:]])
+    _write(machine, path, text)
+    return path
+
+
+def _without_entry(body: list[str], name: str) -> list[str]:
+    """Drop ``name:`` and its nested lines from a providers block."""
+    out: list[str] = []
+    skipping = False
+    for line in body:
+        if re.match(r"[ \t]+\S", line) and not re.match(r"[ \t]{3,}", line):
+            skipping = line.strip().split(":", 1)[0].strip("'\"") == name
+        if not skipping:
+            out.append(line)
+    return out
+
+
+# --- Claude Code -------------------------------------------------------------------
+# $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json (%USERPROFILE% on
+# Windows). Claude Code runs apiKeyHelper through the system shell (cmd on Windows),
+# sends its output as Authorization: Bearer and x-api-key, and reruns it every five
+# minutes, on a 401 or 403, and when the cached JWT has expired.
+
+
+def claude(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+    path = (machine.env_path("CLAUDE_CONFIG_DIR") or machine.home / ".claude") / "settings.json"
+    try:
+        doc = json.loads(_read(path) or "{}")
+    except json.JSONDecodeError as exc:
+        raise SetupError(f"{path} is not plain JSON; add apiKeyHelper by hand") from exc
+    if not isinstance(doc, dict):
+        raise SetupError(f"{path} is not a JSON object")
+    env = doc.setdefault("env", {})
+    if not isinstance(env, dict):
+        raise SetupError(f"{path} has an env that is not a JSON object")
+    argv = [HELPER, *args]
+    doc["apiKeyHelper"] = subprocess.list2cmdline(argv) if machine.windows else shlex.join(argv)
+    env["ANTHROPIC_BASE_URL"] = server
+    doc["model"] = model
+    _write(machine, path, json.dumps(doc, indent=2) + "\n")
+    return path
+
+
+WRITERS: dict[str, Callable[[Machine, str, str, list[str]], Path]] = {
+    "codex": codex,
+    "opencode": opencode,
+    "goose": goose,
+    "hermes": hermes,
+    "claude": claude,
+}
+
+
+@dataclass
+class Result:
+    tool: str
+    status: str  # "done", "skipped", "failed"
+    detail: str
+
+
+def configure(
+    machine: Machine,
+    server: str,
+    model: str,
+    helper_args: list[str],
+    tools: Sequence[str] | None = None,
+) -> list[Result]:
+    """Write each tool's settings. Without ``tools``, every installed one."""
+    results = []
+    for tool in tools or TOOLS:
+        if not tools and not machine.which(tool):
+            results.append(Result(tool, "skipped", "not installed"))
+            continue
+        try:
+            path = WRITERS[tool](machine, server, model, helper_args)
+        except (SetupError, OSError) as exc:
+            results.append(Result(tool, "failed", str(exc)))
+        else:
+            results.append(Result(tool, "done", str(path)))
+    return results

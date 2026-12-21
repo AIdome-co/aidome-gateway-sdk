@@ -12,6 +12,18 @@ Google Workspace, Okta and Keycloak through a standard device-code flow
 or with a device code where no browser can be opened (over SSH) or with
 ``--device-code``; later runs reuse or refresh the cached sign-in until the
 session ends.
+
+When the server does not list an issuer, ``--issuer`` with ``--client-id``
+(and ``--scopes`` where the defaults do not fit) names it instead, so an admin
+can hand out the whole command, for example through MDM. The gateway still
+accepts only tokens from issuers it trusts.
+
+When the discovery document links an ``oauth_client`` profile (the shared
+public client the server registers for coding tools), that client is offered
+too, with the callback port the profile names.
+
+``aidome-token setup`` signs in once and then writes the Codex, OpenCode 2.x,
+Goose, Hermes and Claude Code settings that run this command (see ``configure``).
 """
 
 from __future__ import annotations
@@ -19,6 +31,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import hashlib
+import io
 import json
 import os
 import re
@@ -33,7 +46,7 @@ from datetime import UTC, datetime
 from typing import Any, TextIO
 from urllib.parse import urljoin, urlparse
 
-from aidome_token import loopback, oidc
+from aidome_token import configure, loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 EXCHANGE_PATH = "/api/client/v1/cli/exchange/"
@@ -54,6 +67,9 @@ ENTRA_LOGIN_HOSTS = frozenset(
 )
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_OKTA_DOMAINS = (".okta.com", ".oktapreview.com", ".okta-emea.com")
+# The loopback redirect a shared public client registers (RFC 8252, section 7.3).
+_LOOPBACK_CALLBACK = re.compile(r"^http://127\.0\.0\.1:(\d{4,5})/callback$")
 
 
 class SignInError(Exception):
@@ -339,6 +355,90 @@ def _cached_token(path: str, stderr: TextIO) -> tuple[str, int] | None:
     return None
 
 
+def oauth_client_target(profile: Any) -> dict[str, Any] | None:
+    """A sign-in target from the server's shared public client, or None.
+
+    Only a public client with PKCE (S256), the authorization code flow, an
+    https issuer and a ``127.0.0.1`` callback is used. An Entra ID issuer is
+    left to the ``entra`` list, which signs in through MSAL.
+    """
+    if not isinstance(profile, dict):
+        return None
+    issuer = str(profile.get("issuer") or "").strip().rstrip("/")
+    client_id = profile.get("client_id")
+    scopes = profile.get("scopes")
+    callback = _LOOPBACK_CALLBACK.match(str(profile.get("redirect_uri") or ""))
+    if (
+        urlparse(issuer).scheme != "https"
+        or not isinstance(client_id, str)
+        or not client_id.strip()
+        or not isinstance(scopes, list)
+        or not all(isinstance(scope, str) and scope for scope in scopes)
+        or not callback
+        or not 1024 <= int(callback[1]) <= 65535
+        or profile.get("response_type") != "code"
+        or profile.get("code_challenge_method") != "S256"
+        or profile.get("token_endpoint_auth_method") != "none"
+    ):
+        return None
+    provider = provider_for(issuer)
+    if provider == "entra":
+        return None
+    return {
+        "provider": provider,
+        "issuer": issuer,
+        "client_id": client_id.strip(),
+        "scopes": scopes,
+        "redirect_port": int(callback[1]),
+    }
+
+
+def with_oauth_client(
+    base: str, doc: dict[str, Any], opener: Callable[..., Any], stderr: TextIO
+) -> dict[str, Any]:
+    """``doc`` with the shared public client it links added to ``gateway_auth.oidc``.
+
+    The profile is read only from the server's own origin. A missing or
+    unusable profile leaves ``doc`` as it is, so the other targets still work.
+    """
+    auth = doc.get("gateway_auth")
+    if not isinstance(auth, dict):
+        return doc
+    link = auth.get("oauth_client")
+    if not isinstance(link, str) or not link:
+        return doc
+    if _origin(link) != _origin(base):
+        print(
+            f"aidome-token: ignoring the sign-in client at {link}: it is not on {base}.",
+            file=stderr,
+        )
+        return doc
+    request = urllib.request.Request(link, headers={"Accept": "application/json"})
+    try:
+        with opener(request, timeout=15) as response:
+            profile = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:  # 404: the server has no approved client right now
+            print(f"aidome-token: {link} answered HTTP {exc.code}.", file=stderr)
+        return doc
+    except (urllib.error.URLError, OSError, ValueError):
+        print(f"aidome-token: could not read the sign-in client at {link}.", file=stderr)
+        return doc
+    target = oauth_client_target(profile)
+    if target is None:
+        if isinstance(profile, dict) and provider_for(str(profile.get("issuer") or "")) != "entra":
+            print(f"aidome-token: ignoring the sign-in client at {link}.", file=stderr)
+        return doc
+    listed = [e for e in auth.get("oidc") or [] if isinstance(e, dict)]
+    same = (target["issuer"], target["client_id"])
+    if any(
+        (str(e.get("issuer") or "").rstrip("/"), str(e.get("client_id") or "")) == same
+        for e in listed
+    ):
+        return doc
+    return {**doc, "gateway_auth": {**auth, "oidc": [*listed, target]}}
+
+
 def _describe(entry: dict[str, Any]) -> str:
     client = entry.get("client_id") or ", ".join(entry.get("scopes") or []) or "?"
     return f"{entry.get('issuer')}  ({entry.get('provider')}, client {client})"
@@ -352,20 +452,74 @@ def _targets(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return entra + others
 
 
+def provider_for(issuer: str) -> str:
+    """The provider of an issuer named on the command line, read from its URL."""
+    parsed = urlparse(issuer)
+    path = parsed.path or ""
+    if (parsed.hostname or "").lower() in ENTRA_LOGIN_HOSTS:
+        return "entra"
+    if issuer == oidc.GOOGLE_ISSUER:
+        return "google"
+    if path.startswith("/oauth2/") or (parsed.hostname or "").lower().endswith(_OKTA_DOMAINS):
+        # An Okta host without /oauth2/<id> is the org authorization server,
+        # which the Okta checks then refuse with the reason.
+        return "okta"
+    if "/realms/" in path:
+        return "keycloak"
+    return "oidc"
+
+
+def configured_target(issuer: str, client_id: str, scopes: list[str]) -> dict[str, Any]:
+    """A sign-in target from ``--issuer``, ``--client-id`` and ``--scopes``.
+
+    It goes through the same checks as one the server lists: an Entra issuer
+    must be a pinned tenant, the others must match their provider's form.
+    """
+    issuer = issuer.strip().rstrip("/")
+    client_id = client_id.strip()
+    target: dict[str, Any] = {
+        "issuer": issuer,
+        "client_id": client_id,
+        "provider": provider_for(issuer),
+    }
+    if target["provider"] == "entra":
+        target["tenant_id"] = urlparse(issuer).path.strip("/").split("/")[0]
+        # The scope Core lists when the gateway app signs in as itself.
+        scopes = scopes or [f"{client_id}/.default"]
+    if scopes:
+        target["scopes"] = scopes
+    return target
+
+
+def parse_scopes(value: str | None) -> list[str]:
+    return [s for s in re.split(r"[\s,]+", value or "") if s]
+
+
 def select_target(
-    base: str, doc: dict[str, Any], issuer: str | None, client_id: str | None = None
+    base: str,
+    doc: dict[str, Any],
+    issuer: str | None,
+    client_id: str | None = None,
+    scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     entries = _targets(doc)
+    if issuer:
+        wanted = issuer.strip().rstrip("/")
+        matching = [e for e in entries if str(e.get("issuer", "")).rstrip("/") == wanted]
+        if not matching and client_id and client_id.strip():
+            return configured_target(wanted, client_id, scopes or [])
+        if not matching:
+            raise SignInError(
+                f"{base} offers no sign-in for issuer {issuer}. To sign in there anyway, "
+                "also pass --client-id with the app your AIdome admin gives you."
+            )
+        entries = matching
     if not entries:
         raise SignInError(
             f"{base} does not offer single sign-on for the gateway. Ask your AIdome "
-            "admin to add a trusted issuer, or use a personal access token."
+            "admin to add a trusted issuer, or for the --issuer and --client-id to "
+            "sign in with, or use a personal access token."
         )
-    if issuer:
-        wanted = issuer.strip().rstrip("/")
-        entries = [e for e in entries if str(e.get("issuer", "")).rstrip("/") == wanted]
-        if not entries:
-            raise SignInError(f"{base} offers no sign-in for issuer {issuer}.")
     if client_id:
         wanted_client = client_id.strip().lower()
         same_client = [e for e in entries if str(e.get("client_id") or "").lower() == wanted_client]
@@ -394,7 +548,7 @@ def authority_for(target: dict[str, Any]) -> str:
         or issuer.lower() != f"https://{host}/{tenant}/v2.0"
     ):
         raise SignInError(
-            f"The server's sign-in issuer {issuer!r} is not a Microsoft Entra ID tenant; "
+            f"The sign-in issuer {issuer!r} is not a Microsoft Entra ID tenant; "
             "refusing to sign in."
         )
     return f"https://{host}/{tenant}"
@@ -415,6 +569,20 @@ def _tenant_accounts(app: Any, tenant: str, username: str | None) -> list[dict[s
         if str(a.get("home_account_id", "")).lower() in signed_in
         or str(a.get("home_account_id", "")).lower().endswith(suffix)
     ]
+
+
+# Entra ID answers AADSTS7000218 when it takes the app for a confidential client
+# and wants a secret this public client never has: for device code when "Allow
+# public client flows" is off, for the browser when http://localhost is a Web
+# redirect URI rather than a mobile and desktop one.
+_CONFIDENTIAL_CLIENT = "AADSTS7000218"
+
+
+def _is_confidential_client_error(result: dict[str, Any]) -> bool:
+    codes = result.get("error_codes")
+    return (isinstance(codes, list) and 7000218 in codes) or _CONFIDENTIAL_CLIENT in str(
+        result.get("error_description") or ""
+    )
 
 
 def acquire(
@@ -443,6 +611,12 @@ def acquire(
         if not signed_in or "access_token" not in signed_in:
             failed = signed_in or {}
             detail = failed.get("error_description") or failed.get("error") or ""
+            if _is_confidential_client_error(failed):
+                raise SignInError(
+                    f"Sign-in in the browser failed. {detail} Ask your AIdome admin to move "
+                    "the http://localhost redirect URI of this app registration from Web to "
+                    "Mobile and desktop applications."
+                )
             raise SignInError(
                 f"Sign-in in the browser failed. {detail} If the browser showed a redirect "
                 "URI error, ask your AIdome admin to add http://localhost as a mobile and "
@@ -458,7 +632,14 @@ def acquire(
     print(flow["message"], file=stderr, flush=True)
     result: dict[str, Any] | None = app.acquire_token_by_device_flow(flow)
     if not result or "access_token" not in result:
-        detail = (result or {}).get("error_description") or (result or {}).get("error") or ""
+        failed = result or {}
+        detail = failed.get("error_description") or failed.get("error") or ""
+        if _is_confidential_client_error(failed):
+            raise SignInError(
+                f"Sign-in failed. {detail} Ask your AIdome admin to set Allow public client "
+                "flows to Yes (Authentication, Advanced settings) on this app registration, "
+                "or sign in in a browser on this machine."
+            )
         raise SignInError(f"Sign-in failed. {detail}".strip())
     return result
 
@@ -546,9 +727,20 @@ def _parser() -> argparse.ArgumentParser:
         default="raw",
         help="raw: the token alone (default); json: token, type and expiry.",
     )
-    parser.add_argument("--issuer", help="The issuer to use when the server offers several.")
     parser.add_argument(
-        "--client-id", help="The app (client) ID to sign in as, if the server names none."
+        "--issuer",
+        help="The issuer to use when the server offers several, or one it does not list "
+        "(with --client-id).",
+    )
+    parser.add_argument(
+        "--client-id",
+        help="The app (client) ID to sign in as, if the server names none. With --issuer, "
+        "signs in at an issuer the server does not list.",
+    )
+    parser.add_argument(
+        "--scopes",
+        help="For an issuer the server does not list: the scopes to request, separated by "
+        "spaces or commas. Default: <client-id>/.default for Entra ID, else the provider's.",
     )
     parser.add_argument(
         "--username", help="Entra ID: the cached account to use when you have several."
@@ -587,9 +779,26 @@ def main(
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     find_browser: Callable[[], loopback.Browser | None] = loopback.system_browser,
+    machine: configure.Machine | None = None,
 ) -> int:
     output: TextIO = sys.stdout if stdout is None else stdout
     errors: TextIO = sys.stderr if stderr is None else stderr
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["setup"]:
+
+        def sign_in(helper_args: list[str]) -> int:
+            return main(
+                helper_args,
+                opener=opener,
+                app_factory=app_factory,
+                oidc_store=oidc_store,
+                sleep=sleep,
+                stdout=io.StringIO(),  # the token stays in this process
+                stderr=errors,
+                find_browser=find_browser,
+            )
+
+        return setup_main(argv[1:], sign_in, machine or configure.Machine.current(), output, errors)
     args = _parser().parse_args(argv)
     browser = None if args.device_code else find_browser()
     http = opener or urllib.request.urlopen
@@ -605,7 +814,8 @@ def main(
             if not args.issuer or not args.client_id:
                 raise
             doc = _legacy_entra_discovery(args.issuer, args.client_id)
-        target = select_target(base, doc, args.issuer, args.client_id)
+        doc = with_oauth_client(base, doc, http, errors)
+        target = select_target(base, doc, args.issuer, args.client_id, parse_scopes(args.scopes))
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:
             raise SignInError(
@@ -678,6 +888,94 @@ def main(
     except OSError:
         print("aidome-token: could not access the secure token cache", file=errors)
         return 1
+
+
+def _setup_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aidome-token setup",
+        description=(
+            "Sign in once, then set up Codex, OpenCode 2.x, Goose, Hermes and Claude Code "
+            "to use the AIdome AI Gateway. Each tool then runs aidome-token itself and renews the "
+            "token on its own. Changed files are copied to <file>.aidome-backup-<time> first."
+        ),
+    )
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("AIDOME_SERVER"),
+        help="Your AIdome server, e.g. https://<your-aidome-server> (or set AIDOME_SERVER).",
+    )
+    parser.add_argument(
+        "--model", required=True, help="A model ID your AIdome administrator enabled."
+    )
+    parser.add_argument("--issuer", help="Google Workspace, Okta or Keycloak: the issuer.")
+    parser.add_argument("--client-id", help="Google Workspace, Okta or Keycloak: the client ID.")
+    parser.add_argument("--scopes", help="Scopes to request, if your administrator gives you any.")
+    parser.add_argument(
+        "--tool",
+        action="append",
+        choices=configure.TOOLS,
+        help="Set up only this tool (repeat for several). Default: every one installed.",
+    )
+    parser.add_argument(
+        "--no-sign-in",
+        action="store_true",
+        help="Write the settings without signing in first (for scripts that run before "
+        "the user signs in, such as MDM).",
+    )
+    return parser
+
+
+def setup_main(
+    argv: list[str],
+    sign_in: Callable[[list[str]], int],
+    machine: configure.Machine,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    parser = _setup_parser()
+    args = parser.parse_args(argv)
+    if not args.server:
+        parser.error("--server is required (or set AIDOME_SERVER).")
+    try:
+        base = _server_base(args.server)
+    except SignInError as exc:
+        print(f"aidome-token: {exc}", file=stderr)
+        return 1
+    if args.scopes and not args.issuer:
+        parser.error("--scopes goes with --issuer and --client-id.")
+    helper = ["--server", base]
+    for flag, value in (
+        ("--issuer", args.issuer),
+        ("--client-id", args.client_id),
+        ("--scopes", args.scopes),
+    ):
+        if value:
+            helper += [flag, value]
+    helper += ["--format", "raw"]
+
+    if not args.no_sign_in:
+        # The tools give the helper a few seconds at most, so sign in now, while
+        # the user is here to open the browser or enter a code.
+        print("aidome-token: signing in before setting up your tools.", file=stderr)
+        if sign_in(helper) != 0:
+            print("aidome-token: sign-in failed, so no tool was changed.", file=stderr)
+            return 1
+
+    results = configure.configure(machine, base, args.model, helper, args.tool)
+    marks = {"done": "ok", "skipped": "--", "failed": "!!"}
+    for r in results:
+        print(f"  {marks[r.status]} {r.tool:9} {r.detail}", file=stdout)
+    if args.issuer and "accounts.google.com" in args.issuer:
+        if not machine.environ.get(oidc.CLIENT_SECRET_ENV):
+            print(
+                f"aidome-token: set {oidc.CLIENT_SECRET_ENV} in your profile; Google needs it "
+                "to renew the token.",
+                file=stderr,
+            )
+    if not any(r.status == "done" for r in results):
+        print("aidome-token: no tool was set up.", file=stderr)
+        return 1
+    return 1 if any(r.status == "failed" for r in results) else 0
 
 
 def _print(token: str, expires_in: int, fmt: str, stdout: TextIO) -> int:

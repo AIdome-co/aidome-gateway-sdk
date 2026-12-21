@@ -617,3 +617,75 @@ def test_an_authorization_endpoint_that_is_not_https_is_not_used(clock, fake_bro
     assert code == 0
     assert browser.urls == []
     assert len(idp.posts("/device")) == 1
+
+
+# An issuer the server does not list, named with --issuer and --client-id.
+
+
+def test_a_keycloak_realm_the_server_does_not_list_signs_in_with_the_client_given(clock):
+    idp = Idp(discovery(), KEYCLOAK)
+    idp.token({"access_token": jwt(NOW + 300), "expires_in": 300})
+
+    code, out, err = run(["--issuer", KEYCLOAK, "--client-id", CLIENT], idp, clock=clock)
+
+    assert code == 0, err
+    assert out == jwt(NOW + 300)
+    assert idp.posts("/device") == [{"client_id": CLIENT, "scope": "openid"}]
+
+
+def test_okta_named_on_the_command_line_takes_the_scopes_given(clock):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), OKTA)
+    idp.token({"access_token": "eyJ.okta", "expires_in": 3600})
+
+    code, out, err = run(
+        ["--issuer", OKTA, "--client-id", CLIENT, "--scopes", "openid,profile"], idp, clock=clock
+    )
+
+    assert (code, out) == (0, "eyJ.okta"), err
+    assert idp.posts("/device") == [{"client_id": CLIENT, "scope": "openid profile"}]
+
+
+def test_okta_named_on_the_command_line_defaults_to_a_refresh_token(clock):
+    idp = Idp(discovery(), OKTA)
+    idp.token({"access_token": "eyJ.okta", "expires_in": 3600})
+
+    code, _out, err = run(["--issuer", OKTA, "--client-id", CLIENT], idp, clock=clock)
+
+    assert code == 0, err
+    assert idp.posts("/device")[0]["scope"] == "openid profile offline_access"
+
+
+def test_google_named_on_the_command_line_still_needs_its_client_secret(clock, monkeypatch):
+    monkeypatch.delenv(oidc.CLIENT_SECRET_ENV, raising=False)
+    idp = Idp(discovery(), GOOGLE)
+
+    code, out, err = run(["--issuer", GOOGLE, "--client-id", CLIENT], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert oidc.CLIENT_SECRET_ENV in err
+
+
+@pytest.mark.parametrize(
+    ("issuer", "reason"),
+    [
+        ("https://corp.okta.com", "org authorization server"),
+        ("http://sso.example.com/realms/corp", "not an https URL"),
+    ],
+)
+def test_a_named_issuer_goes_through_the_provider_checks(clock, issuer, reason):
+    idp = Idp(discovery(), issuer)
+
+    code, out, err = run(["--issuer", issuer, "--client-id", CLIENT], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert reason in err
+    assert [url for url, _ in idp.calls] == [f"{SERVER}/.well-known/aidome-client.json"]
+
+
+def test_a_named_issuer_whose_discovery_names_another_issuer_is_refused(clock):
+    idp = Idp(discovery(), KEYCLOAK, meta=metadata("https://evil.example.com/realms/corp"))
+
+    code, out, err = run(["--issuer", KEYCLOAK, "--client-id", CLIENT], idp, clock=clock)
+
+    assert (code, out) == (1, "")
+    assert "another issuer" in err
