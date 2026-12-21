@@ -291,6 +291,7 @@ def test_configure_only_installed_tools(tmp_path):
         ("opencode", "skipped"),
         ("goose", "skipped"),
         ("hermes", "skipped"),
+        ("claude", "skipped"),
     ]
 
 
@@ -301,7 +302,74 @@ def test_configure_named_tool_even_if_not_found(tmp_path):
 
 def test_configure_reports_a_failure_and_carries_on(tmp_path):
     results = configure.configure(machine(tmp_path, opencode="1.0.0"), SERVER, "m", RAW)
-    assert [r.status for r in results] == ["done", "failed", "done", "done"]
+    assert [r.status for r in results] == ["done", "failed", "done", "done", "done"]
+
+
+# --- Claude Code -------------------------------------------------------------------
+
+
+def test_claude_new_file(tmp_path):
+    path = configure.claude(machine(tmp_path), SERVER, "m1", RAW)
+    assert path == tmp_path / "home" / ".claude" / "settings.json"
+    assert json.loads(path.read_text()) == {
+        "apiKeyHelper": f"aidome-token --server {SERVER} --format raw",  # pragma: allowlist secret
+        "env": {"ANTHROPIC_BASE_URL": "https://aidome.example.com"},
+        "model": "m1",
+    }
+    assert backups(path) == []
+
+
+def test_claude_keeps_other_settings_and_replaces_its_own(tmp_path):
+    path = tmp_path / "home" / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "theme": "dark",
+                "apiKeyHelper": "old-helper",  # pragma: allowlist secret
+                "env": {"ANTHROPIC_BASE_URL": "https://old.example.com", "FOO": "1"},
+                "permissions": {"allow": ["Bash(ls)"]},
+            }
+        )
+    )
+    configure.claude(machine(tmp_path), SERVER, "m2", RAW)
+    doc = json.loads(path.read_text())
+    assert doc["theme"] == "dark"
+    assert doc["permissions"] == {"allow": ["Bash(ls)"]}
+    assert doc["env"] == {"ANTHROPIC_BASE_URL": SERVER, "FOO": "1"}
+    assert doc["apiKeyHelper"].startswith("aidome-token ")
+    assert doc["model"] == "m2"
+    assert backups(path) == ["settings.json.aidome-backup-20261221-120000"]
+
+
+def test_claude_config_dir_env(tmp_path):
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "work")}
+    path = configure.claude(machine(tmp_path, env=env), SERVER, "m", RAW)
+    assert path == tmp_path / "work" / "settings.json"
+
+
+@pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        (False, f"aidome-token --server {SERVER} --scopes 'openid email' --format raw"),
+        (True, f'aidome-token --server {SERVER} --scopes "openid email" --format raw'),
+    ],
+)
+def test_claude_quotes_the_helper_for_the_shell_it_runs_in(tmp_path, windows, expected):
+    args = ["--server", SERVER, "--scopes", "openid email", "--format", "raw"]
+    path = configure.claude(machine(tmp_path, windows=windows), SERVER, "m", args)
+    assert json.loads(path.read_text())["apiKeyHelper"] == expected
+
+
+@pytest.mark.parametrize("old", ['{"theme": "dark", // mine\n}', "[]", '{"env": "x"}'])
+def test_claude_refuses_a_file_it_cannot_edit(tmp_path, old):
+    path = tmp_path / "home" / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(old)
+    with pytest.raises(configure.SetupError):
+        configure.claude(machine(tmp_path), SERVER, "m", RAW)
+    assert path.read_text() == old
+    assert backups(path) == []
 
 
 # --- aidome-token setup --------------------------------------------------------------
@@ -324,8 +392,10 @@ def test_setup_signs_in_first_then_writes_every_tool(tmp_path):
     code, calls, out, _, m = run_setup(tmp_path, ["--server", SERVER + "/", "--model", "m"])
     assert code == 0
     assert calls == [RAW]
-    assert out.count(" ok ") == 4
+    assert out.count(" ok ") == 5
     assert (m.home / ".codex" / "config.toml").exists()
+    claude = json.loads((m.home / ".claude" / "settings.json").read_text())
+    assert claude["apiKeyHelper"] == "aidome-token " + " ".join(RAW)  # pragma: allowlist secret
 
 
 def test_setup_passes_issuer_client_id_and_scopes(tmp_path):
@@ -473,7 +543,7 @@ def test_main_setup_signs_in_without_printing_or_writing_the_token(tmp_path):
     assert code == 0
     assert "enter ABCD" in err.getvalue()  # the device-code prompt reached the user
     assert "eyJ" not in out.getvalue()
-    assert out.getvalue().count(" ok ") == 4
+    assert out.getvalue().count(" ok ") == 5
     written = [p for p in m.home.rglob("*") if p.is_file()]
-    assert len(written) == 4
+    assert len(written) == 5
     assert not any("eyJ" in p.read_text() for p in written)

@@ -23,7 +23,7 @@ public client the server registers for coding tools), that client is offered
 too, with the callback port the profile names.
 
 ``aidome-token setup`` signs in once and then writes the Codex, OpenCode 2.x,
-Goose and Hermes settings that run this command (see ``configure``).
+Goose, Hermes and Claude Code settings that run this command (see ``configure``).
 """
 
 from __future__ import annotations
@@ -547,8 +547,8 @@ def _setup_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aidome-token setup",
         description=(
-            "Sign in once, then set up Codex, OpenCode 2.x, Goose and Hermes to use the "
-            "AIdome AI Gateway. Each tool then runs aidome-token itself and renews the "
+            "Sign in once, then set up Codex, OpenCode 2.x, Goose, Hermes and Claude Code "
+            "to use the AIdome AI Gateway. Each tool then runs aidome-token itself and renews the "
             "token on its own. Changed files are copied to <file>.aidome-backup-<time> first."
         ),
     )
