@@ -191,14 +191,21 @@ command when the 5 minutes OpenCode keeps a raw token are up (`opencode.json`):
       ]
     }
   },
-  "provider": {
-    "aidome": { "identity": "aidome" }
+  "providers": {
+    "aidome": {
+      "name": "AIdome",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://<your-aidome-server>/v1" },
+      "discovery": { "format": "openrouter", "path": "/v1/models" },
+      "identity": "aidome"
+    }
   }
 }
 ```
 
-Use this in OpenCode versions that support `identities`; with older versions,
-use `opencode auth login` above, which works only for an identity provider the
+This is the OpenCode 2.x format; `identities` is there in 2.6.6, the version
+this was checked against. OpenCode 1.x has no `identities`: use
+`opencode auth login` above, which works only for an identity provider the
 server lists.
 
 ## Options
