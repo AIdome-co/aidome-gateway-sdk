@@ -27,9 +27,10 @@ def wait(browser, port=0, **kwargs):
 
 
 def test_s256_matches_the_rfc_7636_example():
-    # RFC 7636, Appendix B.
-    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-    assert loopback.s256(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    # RFC 7636, Appendix B: published test values, not secrets.
+    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"  # pragma: allowlist secret
+    challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"  # pragma: allowlist secret
+    assert loopback.s256(verifier) == challenge
 
 
 def test_each_pkce_pair_is_fresh_and_within_the_rfc_length():

@@ -579,7 +579,7 @@ def test_a_client_secret_goes_with_the_code_exchange_too(
 
     run([], idp, clock=clock, browser=fake_browser())
 
-    assert idp.posts("/token")[0]["client_secret"] == "kc-secret"
+    assert idp.posts("/token")[0]["client_secret"] == "kc-secret"  # pragma: allowlist secret
 
 
 def test_an_authorization_endpoint_that_is_not_https_is_not_used(clock, fake_browser):
