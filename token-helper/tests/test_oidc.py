@@ -195,7 +195,7 @@ def test_google_sends_its_id_token_and_the_client_secret_from_the_environment(cl
     assert out == jwt(NOW + 3600)
     assert "https://idp.example.com/activate" in err
     assert idp.posts("/device") == [{"client_id": CLIENT, "scope": "openid email profile"}]
-    assert idp.posts("/token")[0]["client_secret"] == "s3cret-from-env"
+    assert idp.posts("/token")[0]["client_secret"] == "s3cret-from-env"  # pragma: allowlist secret
     assert "s3cret" not in out + err
 
 
