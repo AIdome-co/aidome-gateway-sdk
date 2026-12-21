@@ -1,4 +1,4 @@
-.PHONY: sync-python check-python test-python build-python package-python check-typescript test-typescript build-typescript package-typescript sync-token-helper check-token-helper test-token-helper build-token-helper package-token-helper examples check
+.PHONY: sync-python check-python test-python build-python package-python check-typescript test-typescript build-typescript package-typescript sync-token-helper check-token-helper test-token-helper build-token-helper package-token-helper bundle-token-helper examples check
 
 sync-python:
 	cd python && uv sync --locked --all-extras
@@ -42,6 +42,9 @@ build-token-helper: test-token-helper
 
 package-token-helper: build-token-helper
 	cd token-helper && smoke_dir=$$(mktemp -d ./.package-smoke.XXXXXX) && trap 'rm -rf "$$smoke_dir"' EXIT && python -m venv "$$smoke_dir" && "$$smoke_dir/bin/python" -m pip install dist/*.whl && "$$smoke_dir/bin/python" -m pip check && "$$smoke_dir/bin/aidome-token" --help >/dev/null && "$$smoke_dir/bin/python" -c 'import socket; socket.socket.connect=lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected network")); import aidome_token.cli'
+
+bundle-token-helper: package-token-helper
+	sh token-helper/packaging/build-bundle.sh
 
 check-typescript:
 	cd typescript && npm ci
