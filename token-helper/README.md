@@ -345,6 +345,10 @@ The app registration the helper signs in as needs:
   port, which MSAL picks.
 - **Allow public client flows** set to *Yes* (Authentication blade), for the
   device code sign-in.
+- Sign-in failing with `AADSTS7000218` (Entra asks for a client secret) means
+  one of the two above is missing: `http://localhost` is a **Web** redirect URI
+  instead of a mobile and desktop one, or public client flows are off. The
+  helper names which one.
 - `api.requestedAccessTokenVersion` set to `2` in the app manifest, so Entra
   issues tokens whose issuer is `https://login.microsoftonline.com/<tenant>/v2.0`.
 - If the trusted issuer pins the authorized party (`azp`), that app's ID is

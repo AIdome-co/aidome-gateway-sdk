@@ -319,6 +319,20 @@ def _tenant_accounts(app: Any, tenant: str, username: str | None) -> list[dict[s
     ]
 
 
+# Entra ID answers AADSTS7000218 when it takes the app for a confidential client
+# and wants a secret this public client never has: for device code when "Allow
+# public client flows" is off, for the browser when http://localhost is a Web
+# redirect URI rather than a mobile and desktop one.
+_CONFIDENTIAL_CLIENT = "AADSTS7000218"
+
+
+def _is_confidential_client_error(result: dict[str, Any]) -> bool:
+    codes = result.get("error_codes")
+    return (isinstance(codes, list) and 7000218 in codes) or _CONFIDENTIAL_CLIENT in str(
+        result.get("error_description") or ""
+    )
+
+
 def acquire(
     app: Any,
     scopes: list[str],
@@ -345,6 +359,12 @@ def acquire(
         if not signed_in or "access_token" not in signed_in:
             failed = signed_in or {}
             detail = failed.get("error_description") or failed.get("error") or ""
+            if _is_confidential_client_error(failed):
+                raise SignInError(
+                    f"Sign-in in the browser failed. {detail} Ask your AIdome admin to move "
+                    "the http://localhost redirect URI of this app registration from Web to "
+                    "Mobile and desktop applications."
+                )
             raise SignInError(
                 f"Sign-in in the browser failed. {detail} If the browser showed a redirect "
                 "URI error, ask your AIdome admin to add http://localhost as a mobile and "
@@ -360,7 +380,14 @@ def acquire(
     print(flow["message"], file=stderr, flush=True)
     result: dict[str, Any] | None = app.acquire_token_by_device_flow(flow)
     if not result or "access_token" not in result:
-        detail = (result or {}).get("error_description") or (result or {}).get("error") or ""
+        failed = result or {}
+        detail = failed.get("error_description") or failed.get("error") or ""
+        if _is_confidential_client_error(failed):
+            raise SignInError(
+                f"Sign-in failed. {detail} Ask your AIdome admin to set Allow public client "
+                "flows to Yes (Authentication, Advanced settings) on this app registration, "
+                "or sign in in a browser on this machine."
+            )
         raise SignInError(f"Sign-in failed. {detail}".strip())
     return result
 
