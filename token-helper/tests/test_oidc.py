@@ -37,7 +37,7 @@ def discovery(*entries, entra=()):
         auth["entra"] = list(entra)
     if entries:
         auth["oidc"] = list(entries)
-    return {"api_base": SERVER, "gateway_auth": auth}
+    return {"api_base": SERVER, "cli_exchange": True, "gateway_auth": auth}
 
 
 def metadata(issuer, **overrides):
@@ -158,7 +158,8 @@ def run(argv, idp, store=None, clock=None, browser=None):
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     c = Clock()
     monkeypatch.setattr(oidc.time, "time", c)
     return c

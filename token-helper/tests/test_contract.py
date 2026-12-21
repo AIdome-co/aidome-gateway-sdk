@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -45,7 +46,8 @@ class _App:
         return {"access_token": "eyJ.fixture", "expires_in": 3599}
 
 
-def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
+def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     body = FIXTURE.read_bytes()
     seen_urls = []
     seen_requests = []
@@ -82,7 +84,9 @@ def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
     ]
     exchange_request = seen_requests[1]
     assert exchange_request.get_header("Authorization") == "Bearer eyJ.fixture"
-    assert json.loads(exchange_request.data) == {"client_name": "aidome-token"}
+    payload = json.loads(exchange_request.data)
+    assert payload["client_name"] == "aidome-token"
+    assert re.fullmatch(r"dev-[0-9a-f]{32}", payload["device_id"])
     assert apps[0].client_id == CLIENT
     assert apps[0].authority == f"https://login.microsoftonline.com/{TENANT}"
     assert apps[0].device_scopes == [f"{CLIENT}/.default"]
@@ -99,7 +103,10 @@ OIDC_FIXTURE = FIXTURE.with_name("client-discovery-oidc.json")
         ("keycloak", "openid aidome-gateway", "access_token"),
     ],
 )
-def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(provider, scope, kind, monkeypatch):
+def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(
+    provider, scope, kind, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "fixture-secret")
     body = OIDC_FIXTURE.read_bytes()
     doc = json.loads(body)
@@ -146,7 +153,9 @@ def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(provider, scope, k
     assert out.getvalue() == "aid_pat_fixture"
     assert len(exchange_requests) == 1
     assert exchange_requests[0].get_header("Authorization") == "Bearer eyJ.fixture"
-    assert json.loads(exchange_requests[0].data) == {"client_name": "aidome-token"}
+    payload = json.loads(exchange_requests[0].data)
+    assert payload["client_name"] == "aidome-token"
+    assert re.fullmatch(r"dev-[0-9a-f]{32}", payload["device_id"])
     assert posts[0][1] == {"client_id": [target["client_id"]], "scope": [scope]}
     assert posts[1][1]["client_id"] == [target["client_id"]]
 

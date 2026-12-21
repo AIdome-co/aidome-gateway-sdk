@@ -1,7 +1,12 @@
 import io
 import json
+import os
+import re
+import tempfile
+import threading
 import time
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 
 import pytest
@@ -26,7 +31,7 @@ def target(**overrides):
 
 
 def discovery(*targets):
-    doc = {"api_base": SERVER}
+    doc = {"api_base": SERVER, "cli_exchange": True}
     if targets:
         doc["gateway_auth"] = {
             "protected_resource_metadata": f"{SERVER}/.well-known/oauth-protected-resource",
@@ -47,13 +52,14 @@ class FakeResponse(io.BytesIO):
 
 
 class Opener:
-    def __init__(self, doc, exchange_response=None, exchange_error=None):
+    def __init__(self, doc, exchange_response=None, exchange_error=None, discovery_error=None):
         self.doc = doc
         self.exchange_response = exchange_response or {
             "access_token": "aid_pat_fixture",
             "expires_in": 3599,
         }
         self.exchange_error = exchange_error
+        self.discovery_error = discovery_error
         self.urls = []
         self.requests = []
 
@@ -65,6 +71,8 @@ class Opener:
                 raise self.exchange_error
             body = self.exchange_response
         else:
+            if self.discovery_error:
+                raise self.discovery_error
             body = self.doc
         return FakeResponse(json.dumps(body).encode())
 
@@ -126,8 +134,17 @@ def _reset():
     FakeApp.instances = []
 
 
-def run(argv, doc, app_setup=None, browser=None, exchange_response=None, exchange_error=None):
-    opener = Opener(doc, exchange_response, exchange_error)
+def run(
+    argv,
+    doc,
+    app_setup=None,
+    browser=None,
+    exchange_response=None,
+    exchange_error=None,
+    discovery_error=None,
+    cache_home=None,
+):
+    opener = Opener(doc, exchange_response, exchange_error, discovery_error)
 
     def factory(client_id, authority):
         app = FakeApp(client_id, authority=authority)
@@ -136,14 +153,26 @@ def run(argv, doc, app_setup=None, browser=None, exchange_response=None, exchang
         return app
 
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(
-        argv,
-        opener=opener,
-        app_factory=factory,
-        stdout=out,
-        stderr=err,
-        find_browser=lambda: browser,
-    )
+    original_cache_home = os.environ.get("XDG_CACHE_HOME")
+    temporary = tempfile.TemporaryDirectory() if cache_home is None else None
+    cache_root = cache_home if cache_home is not None else temporary.name
+    os.environ["XDG_CACHE_HOME"] = cache_root
+    try:
+        code = cli.main(
+            argv,
+            opener=opener,
+            app_factory=factory,
+            stdout=out,
+            stderr=err,
+            find_browser=lambda: browser,
+        )
+    finally:
+        if original_cache_home is None:
+            os.environ.pop("XDG_CACHE_HOME", None)
+        else:
+            os.environ["XDG_CACHE_HOME"] = original_cache_home
+        if temporary is not None:
+            temporary.cleanup()
     return code, out.getvalue(), err.getvalue(), opener
 
 
@@ -159,7 +188,9 @@ def test_raw_prints_only_the_token_on_stdout_and_the_prompt_on_stderr():
     ]
     exchange_request = opener.requests[1]
     assert exchange_request.get_header("Authorization") == "Bearer eyJ.device"
-    assert json.loads(exchange_request.data) == {"client_name": "aidome-token"}
+    payload = json.loads(exchange_request.data)
+    assert payload["client_name"] == "aidome-token"
+    assert re.fullmatch(r"dev-[0-9a-f]{32}", payload["device_id"])
     app = FakeApp.instances[0]
     assert app.client_id == CLIENT
     assert app.authority == f"https://login.microsoftonline.com/{TENANT}"
@@ -207,6 +238,172 @@ def test_http_exchange_errors_fail_closed(status, message):
     assert code == 1
     assert out == ""
     assert message in err
+
+
+def test_discovery_without_exchange_marker_preserves_the_idp_token():
+    doc = discovery(target())
+    doc.pop("cli_exchange")
+
+    code, out, _err, opener = run(["--server", SERVER], doc)
+
+    assert (code, out) == (0, "eyJ.device")
+    assert opener.urls == [f"{SERVER}/.well-known/aidome-client.json"]
+
+
+def test_exchange_marker_inside_gateway_auth_enables_exchange():
+    doc = discovery(target())
+    doc.pop("cli_exchange")
+    doc["gateway_auth"]["cli_exchange"] = True
+
+    code, out, _err, opener = run(["--server", SERVER], doc)
+
+    assert (code, out) == (0, "aid_pat_fixture")
+    assert opener.urls[-1] == SERVER + cli.EXCHANGE_PATH
+
+
+def test_404_discovery_uses_explicit_legacy_entra_inputs_and_prints_raw_token():
+    error = urllib.error.HTTPError(
+        SERVER + cli.DISCOVERY_PATH, 404, "not found", Message(), io.BytesIO()
+    )
+
+    code, out, _err, opener = run(
+        ["--server", SERVER, "--issuer", target()["issuer"], "--client-id", CLIENT],
+        {},
+        discovery_error=error,
+    )
+
+    assert (code, out) == (0, "eyJ.device")
+    assert opener.urls == [SERVER + cli.DISCOVERY_PATH]
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://attacker.example/collect", "http://aidome.example.com/collect"],
+)
+def test_exchange_redirects_fail_closed_without_printing_a_token(location):
+    headers = Message()
+    headers["Location"] = location
+    error = urllib.error.HTTPError(
+        SERVER + cli.EXCHANGE_PATH, 302, "redirect", headers, io.BytesIO()
+    )
+
+    code, out, err, _ = run(["--server", SERVER], discovery(target()), exchange_error=error)
+
+    assert code == 1
+    assert out == ""
+    assert "redirected to another origin" in err
+
+
+def test_urllib_redirect_handler_never_builds_a_redirect_request():
+    handler = cli._NoRedirectHandler()
+    request = cli.urllib.request.Request(SERVER + cli.EXCHANGE_PATH)
+
+    assert (
+        handler.redirect_request(
+            request,
+            io.BytesIO(),
+            302,
+            "Found",
+            Message(),
+            "https://attacker.example/collect",
+        )
+        is None
+    )
+
+
+def test_a_valid_gateway_pat_is_reused_and_refresh_rotates_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    response = {"access_token": "aid_pat_long_lived", "expires_in": 7201}
+    code, out, _err, first = run(
+        ["--server", SERVER],
+        discovery(target()),
+        exchange_response=response,
+        cache_home=str(tmp_path),
+    )
+    first_payload = json.loads(first.requests[1].data)
+
+    code_again, out_again, _err, second = run(
+        ["--server", SERVER],
+        discovery(target()),
+        exchange_response=response,
+        cache_home=str(tmp_path),
+    )
+    assert (code, out) == (0, "aid_pat_long_lived")
+    assert (code_again, out_again) == (0, "aid_pat_long_lived")
+    assert second.urls == [SERVER + cli.DISCOVERY_PATH]
+
+    code_refresh, _out_refresh, _err, refreshed = run(
+        ["--server", SERVER, "--refresh"],
+        discovery(target()),
+        exchange_response=response,
+        cache_home=str(tmp_path),
+    )
+    refresh_payload = json.loads(refreshed.requests[1].data)
+    assert code_refresh == 0
+    assert first_payload["device_id"] == refresh_payload["device_id"]
+
+
+def test_force_refresh_environment_override_and_client_name_isolation(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    response = {"access_token": "aid_pat_long_lived", "expires_in": 7201}
+    args = ["--server", SERVER, "--client-name", "codex"]
+    run(args, discovery(target()), exchange_response=response, cache_home=str(tmp_path))
+    code, _out, _err, cached = run(
+        args, discovery(target()), exchange_response=response, cache_home=str(tmp_path)
+    )
+    assert code == 0
+    assert cached.urls == [SERVER + cli.DISCOVERY_PATH]
+
+    code, _out, _err, other_client = run(
+        ["--server", SERVER, "--client-name", "goose"],
+        discovery(target()),
+        exchange_response=response,
+        cache_home=str(tmp_path),
+    )
+    assert code == 0
+    assert json.loads(other_client.requests[1].data)["client_name"] == "goose"
+    assert len(other_client.urls) == 2
+
+    monkeypatch.setenv("AIDOME_FORCE_REFRESH", "1")
+    code, _out, _err, refreshed = run(
+        args, discovery(target()), exchange_response=response, cache_home=str(tmp_path)
+    )
+    assert code == 0
+    assert len(refreshed.urls) == 2
+    assert json.loads(refreshed.requests[1].data)["client_name"] == "codex"
+
+
+def test_parallel_misses_exchange_only_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    barrier = threading.Barrier(2)
+    openers = [
+        Opener(discovery(target()), {"access_token": "aid_pat_shared", "expires_in": 7201})
+        for _ in range(2)
+    ]
+
+    def invoke(opener):
+        out, err = io.StringIO(), io.StringIO()
+
+        def factory(client_id, authority):
+            app = FakeApp(client_id, authority=authority)
+            barrier.wait(timeout=3)
+            return app
+
+        code = cli.main(
+            ["--server", SERVER],
+            opener=opener,
+            app_factory=factory,
+            stdout=out,
+            stderr=err,
+            find_browser=lambda: None,
+        )
+        return code, out.getvalue(), err.getvalue()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(invoke, openers))
+
+    assert all(code == 0 and token == "aid_pat_shared" for code, token, _err in results)
+    assert sum(url.endswith(cli.EXCHANGE_PATH) for opener in openers for url in opener.urls) == 1
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,6 @@
 {
   "api_base": "https://gateway.example.test",
+  "cli_exchange": true,
   "gateway_auth": {
     "protected_resource_metadata": "https://gateway.example.test/.well-known/oauth-protected-resource",
     "entra": [

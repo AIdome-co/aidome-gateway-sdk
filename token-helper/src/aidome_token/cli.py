@@ -17,23 +17,31 @@ session ends.
 from __future__ import annotations
 
 import argparse
+import getpass
+import hashlib
 import json
 import os
 import re
+import socket
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, TextIO
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from aidome_token import loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 EXCHANGE_PATH = "/api/client/v1/cli/exchange/"
 CACHE_FILE_NAME = "msal_token_cache.bin"
+PAT_CACHE_PREFIX = "gateway-pat-"
+DEVICE_ID_FILE_NAME = "device_id"
+PAT_REUSE_MIN_SECONDS = 3600
+DEFAULT_CLIENT_NAME = "aidome-token"
 
 # Public-cloud and sovereign-cloud Entra sign-in hosts.
 ENTRA_LOGIN_HOSTS = frozenset(
@@ -50,6 +58,14 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 class SignInError(Exception):
     """A failure to report on stderr; never carries a token."""
+
+
+class DiscoveryNotFound(SignInError):
+    """Discovery is absent; callers may use explicitly configured legacy inputs."""
+
+
+class DiscoveryUnavailable(SignInError):
+    """Discovery could not be reached; callers may use explicit legacy inputs."""
 
 
 def _server_base(server: str) -> str:
@@ -72,15 +88,41 @@ def fetch_discovery(base: str, opener: Callable[..., Any]) -> dict[str, Any]:
         with opener(request, timeout=15) as response:
             doc = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise DiscoveryNotFound(f"{base}{DISCOVERY_PATH} answered HTTP 404.") from None
         raise SignInError(f"{base}{DISCOVERY_PATH} answered HTTP {exc.code}.") from None
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
-        raise SignInError(f"Could not reach {base}: {reason}.") from None
+        raise DiscoveryUnavailable(f"Could not reach {base}: {reason}.") from None
     except ValueError:
         raise SignInError(f"{base}{DISCOVERY_PATH} is not a JSON discovery document.") from None
     if not isinstance(doc, dict):
         raise SignInError(f"{base}{DISCOVERY_PATH} is not a JSON discovery document.")
     return doc
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+def _open_without_redirect(request: urllib.request.Request, timeout: int) -> Any:
+    return urllib.request.build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else None)
+    return scheme, (parsed.hostname or "").lower(), port
 
 
 def exchange_token(
@@ -89,12 +131,14 @@ def exchange_token(
     provider_expires_in: int,
     opener: Callable[..., Any],
     stderr: TextIO,
-) -> tuple[str, int]:
-    """Exchange an IdP token for a fresh gateway PAT, or use it briefly offline."""
+    client_name: str,
+    device_id: str,
+) -> tuple[str, int, bool]:
+    """Exchange an IdP token without following redirects; offline use stays brief."""
     url = base + EXCHANGE_PATH
     request = urllib.request.Request(
         url,
-        data=json.dumps({"client_name": "aidome-token"}).encode("utf-8"),
+        data=json.dumps({"client_name": client_name, "device_id": device_id}).encode("utf-8"),
         headers={
             "Accept": "application/json",
             "Authorization": f"Bearer {provider_token}",
@@ -104,8 +148,24 @@ def exchange_token(
     )
     try:
         with opener(request, timeout=15) as response:
+            status = response.getcode() if hasattr(response, "getcode") else 200
+            if status is not None and 300 <= status < 400:
+                raise SignInError(
+                    "AIdome token exchange redirect refused; credentials were not forwarded."
+                )
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            location = exc.headers.get("Location", "") if exc.headers else ""
+            redirected = urljoin(url, location) if location else ""
+            if redirected and _origin(redirected) != _origin(url):
+                raise SignInError(
+                    "AIdome token exchange redirected to another origin; "
+                    "refusing to forward credentials."
+                ) from None
+            raise SignInError(
+                "AIdome token exchange redirect refused; credentials were not forwarded."
+            ) from None
         if exc.code in (401, 403):
             raise SignInError(f"AIdome rejected identity token (HTTP {exc.code})") from None
         raise SignInError(f"AIdome token exchange failed (HTTP {exc.code})") from None
@@ -114,7 +174,7 @@ def exchange_token(
             "aidome-token: exchange unreachable; using short-lived IdP token",
             file=stderr,
         )
-        return provider_token, max(0, provider_expires_in)
+        return provider_token, max(0, provider_expires_in), False
     except ValueError:
         raise SignInError("AIdome token exchange returned invalid JSON.") from None
 
@@ -130,7 +190,153 @@ def exchange_token(
         raise SignInError("AIdome token exchange returned an invalid expiry.") from None
     if expires_in < 0:
         raise SignInError("AIdome token exchange returned an invalid expiry.")
-    return body["access_token"], expires_in
+    return body["access_token"], expires_in, True
+
+
+def exchange_supported(doc: dict[str, Any]) -> bool:
+    """Accept the documented marker at either discovery level, plus explicit hints."""
+    if doc.get("cli_exchange") is True:
+        return True
+    auth = doc.get("gateway_auth")
+    if not isinstance(auth, dict):
+        return False
+    if auth.get("cli_exchange") is True or auth.get("exchange_enabled") is True:
+        return True
+    exchange = auth.get("exchange")
+    return exchange is True or (isinstance(exchange, dict) and exchange.get("enabled") is True)
+
+
+def _legacy_entra_discovery(issuer: str, client_id: str) -> dict[str, Any]:
+    """Build only the pinned Entra inputs needed when legacy discovery is absent."""
+    parsed = urlparse(issuer.strip().rstrip("/"))
+    segments = parsed.path.strip("/").split("/")
+    if len(segments) != 2 or segments[-1].lower() != "v2.0":
+        raise SignInError("A 404 discovery fallback requires an Entra issuer and --client-id.")
+    return {
+        "gateway_auth": {
+            "entra": [
+                {
+                    "provider": "entra",
+                    "issuer": issuer,
+                    "tenant_id": segments[0],
+                    "client_id": client_id,
+                    "scopes": [f"{client_id}/.default"],
+                }
+            ]
+        }
+    }
+
+
+class _RetryingCacheLock:
+    def __init__(self, path: str, extensions: Any):
+        self._path = path
+        self._extensions = extensions
+        self._lock: Any = None
+
+    def __enter__(self) -> _RetryingCacheLock:
+        deadline = time.monotonic() + 60
+        while True:
+            lock = self._extensions.CrossPlatLock(self._path)
+            try:
+                lock.__enter__()
+                self._lock = lock
+                return self
+            except self._extensions.LockError:
+                if time.monotonic() >= deadline:
+                    raise SignInError(
+                        "Timed out waiting for the secure token cache lock."
+                    ) from None
+                time.sleep(0.25)
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self._lock.__exit__(*exc)
+
+
+def _cache_lock(path: str) -> Any:
+    import msal_extensions
+
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    return _RetryingCacheLock(path + ".lock", msal_extensions)
+
+
+def pat_cache_path(base: str, client_name: str) -> str:
+    key = hashlib.sha256(f"{base}\0{client_name}".encode()).hexdigest()[:24]
+    return default_cache_path(f"{PAT_CACHE_PREFIX}{key}.bin")
+
+
+def device_id() -> str:
+    path = default_cache_path(DEVICE_ID_FILE_NAME)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with _cache_lock(path):
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                value = handle.read().strip()
+            if re.fullmatch(r"dev-[0-9a-f]{32}", value):
+                return value
+        identity = f"{socket.gethostname()}\0{getpass.getuser()}".encode()
+        value = "dev-" + hashlib.sha256(identity).hexdigest()[:32]
+        _write_atomic(path, value)
+        return value
+
+
+def _write_atomic(path: str, content: str) -> None:
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".aidome-token-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _load_pat_cache(path: str, stderr: TextIO) -> dict[str, Any] | None:
+    try:
+        persistence = build_persistence(path, stderr, warn=False)
+        value = json.loads(persistence.load())
+    except Exception:
+        return None
+    if not isinstance(value, dict):
+        return None
+    token, expires_at = value.get("access_token"), value.get("expires_at")
+    if not isinstance(token, str) or not token:
+        return None
+    if not isinstance(expires_at, int):
+        return None
+    return {"access_token": token, "expires_at": expires_at}
+
+
+def _save_pat_cache(path: str, token: str, expires_at: int, stderr: TextIO) -> None:
+    try:
+        persistence = build_persistence(path, stderr, warn=False)
+        serialized = json.dumps({"access_token": token, "expires_at": expires_at})
+        if getattr(persistence, "is_encrypted", False):
+            persistence.save(serialized)
+        else:
+            _write_atomic(path, serialized)
+    except Exception:
+        print("aidome-token: could not cache gateway token securely", file=stderr)
+
+
+def _clear_pat_cache(path: str, stderr: TextIO) -> None:
+    with _cache_lock(path):
+        _save_pat_cache(path, "", 0, stderr)
+
+
+def _cached_token(path: str, stderr: TextIO) -> tuple[str, int] | None:
+    with _cache_lock(path):
+        cached = _load_pat_cache(path, stderr)
+    if cached is None:
+        return None
+    remaining = cached["expires_at"] - int(time.time())
+    if remaining > PAT_REUSE_MIN_SECONDS:
+        return cached["access_token"], remaining
+    return None
 
 
 def _describe(entry: dict[str, Any]) -> str:
@@ -275,7 +481,9 @@ def build_token_cache(path: str, stderr: TextIO, extensions: Any = None) -> Any:
     return extensions.PersistedTokenCache(build_persistence(path, stderr, extensions))
 
 
-def build_persistence(path: str, stderr: TextIO, extensions: Any = None) -> Any:
+def build_persistence(
+    path: str, stderr: TextIO, extensions: Any = None, *, warn: bool = True
+) -> Any:
     """Encrypted storage at ``path``, or an owner-only file without a keyring."""
     if extensions is None:
         import msal_extensions
@@ -290,11 +498,12 @@ def build_persistence(path: str, stderr: TextIO, extensions: Any = None) -> Any:
         else:
             persistence.save("{}")
     except Exception:  # no keyring on this machine
-        print(
-            "aidome-token: no OS keyring available; caching the sign-in in "
-            f"{path} (readable only by you).",
-            file=stderr,
-        )
+        if warn:
+            print(
+                "aidome-token: no OS keyring available; caching the sign-in in "
+                f"{path} (readable only by you).",
+                file=stderr,
+            )
         persistence = extensions.FilePersistence(path)
         if not os.path.exists(path):
             persistence.save("{}")
@@ -350,7 +559,21 @@ def _parser() -> argparse.ArgumentParser:
         help="Sign in with a code entered on another device instead of opening a browser "
         "(the default where no browser can be opened, such as over SSH).",
     )
-    parser.add_argument("--logout", action="store_true", help="Forget the cached sign-in.")
+    parser.add_argument(
+        "--client-name",
+        default=os.environ.get("AIDOME_CLIENT_NAME", DEFAULT_CLIENT_NAME),
+        help="Gateway client name (or set AIDOME_CLIENT_NAME); isolates token reuse per tool.",
+    )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Force a fresh gateway token exchange and rotate this device's token.",
+    )
+    parser.add_argument(
+        "--logout",
+        action="store_true",
+        help="Forget the cached sign-in and gateway token.",
+    )
     return parser
 
 
@@ -365,16 +588,23 @@ def main(
     stderr: TextIO | None = None,
     find_browser: Callable[[], loopback.Browser | None] = loopback.system_browser,
 ) -> int:
-    stdout = stdout if stdout is not None else sys.stdout
-    stderr = stderr if stderr is not None else sys.stderr
+    output: TextIO = sys.stdout if stdout is None else stdout
+    errors: TextIO = sys.stderr if stderr is None else stderr
     args = _parser().parse_args(argv)
     browser = None if args.device_code else find_browser()
     http = opener or urllib.request.urlopen
     try:
         if not args.server:
             raise SignInError("--server is required (or set AIDOME_SERVER).")
+        if not args.client_name.strip():
+            raise SignInError("--client-name must not be empty.")
         base = _server_base(args.server)
-        doc = fetch_discovery(base, http)
+        try:
+            doc = fetch_discovery(base, http)
+        except (DiscoveryNotFound, DiscoveryUnavailable):
+            if not args.issuer or not args.client_id:
+                raise
+            doc = _legacy_entra_discovery(args.issuer, args.client_id)
         target = select_target(base, doc, args.issuer, args.client_id)
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:
@@ -382,9 +612,20 @@ def main(
                 f"{base} does not name the app to sign in as. Pass --client-id with "
                 "the application (client) ID your AIdome admin gives you."
             )
+
+        cache_path = pat_cache_path(base, args.client_name)
+        if args.logout:
+            _clear_pat_cache(cache_path, errors)
+        force_refresh = args.refresh or os.environ.get("AIDOME_FORCE_REFRESH") == "1"
+        uses_exchange = exchange_supported(doc)
+        if uses_exchange and not args.logout and not force_refresh:
+            cached = _cached_token(cache_path, errors)
+            if cached is not None:
+                return _print(cached[0], cached[1], args.format, output)
+
         if target["provider"] != "entra":
             result = _sign_in_oidc(
-                target, client_id, args, http, oidc_store, sleep, stderr, browser
+                target, client_id, args, http, oidc_store, sleep, errors, browser
             )
             if result is None:
                 return 0
@@ -396,26 +637,47 @@ def main(
             if not scopes:
                 raise SignInError(f"{base} names no scope to request.")
             tenant = authority.rsplit("/", 1)[1]
-            app = (app_factory or _default_app_factory(stderr))(client_id, authority)
+            app = (app_factory or _default_app_factory(errors))(client_id, authority)
 
             if args.logout:
                 for account in _tenant_accounts(app, tenant, args.username):
                     app.remove_account(account)
                 return 0
 
-            result = acquire(app, scopes, tenant, args.username, stderr, browser is not None)
+            result = acquire(app, scopes, tenant, args.username, errors, browser is not None)
             provider_token = result["access_token"]
             provider_expires_in = max(0, int(result.get("expires_in") or 0))
-    except (SignInError, oidc.OIDCError) as exc:
-        print(f"aidome-token: {exc}", file=stderr)
-        return 1
 
-    try:
-        token, expires_in = exchange_token(base, provider_token, provider_expires_in, http, stderr)
-    except SignInError as exc:
-        print(f"aidome-token: {exc}", file=stderr)
+        if not uses_exchange:
+            return _print(provider_token, provider_expires_in, args.format, output)
+
+        cache_lock = _cache_lock(cache_path)
+        with cache_lock:
+            if not force_refresh:
+                cached_value = _load_pat_cache(cache_path, errors)
+                if cached_value is not None:
+                    remaining = cached_value["expires_at"] - int(time.time())
+                    if remaining > PAT_REUSE_MIN_SECONDS:
+                        return _print(cached_value["access_token"], remaining, args.format, output)
+            exchange_opener = opener or _open_without_redirect
+            token, expires_in, is_gateway_pat = exchange_token(
+                base,
+                provider_token,
+                provider_expires_in,
+                exchange_opener,
+                errors,
+                args.client_name,
+                device_id(),
+            )
+            if is_gateway_pat:
+                _save_pat_cache(cache_path, token, int(time.time()) + expires_in, errors)
+        return _print(token, expires_in, args.format, output)
+    except (SignInError, oidc.OIDCError) as exc:
+        print(f"aidome-token: {exc}", file=errors)
         return 1
-    return _print(token, expires_in, args.format, stdout)
+    except OSError:
+        print("aidome-token: could not access the secure token cache", file=errors)
+        return 1
 
 
 def _print(token: str, expires_in: int, fmt: str, stdout: TextIO) -> int:

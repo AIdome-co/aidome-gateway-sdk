@@ -12,8 +12,8 @@ aidome-token --server https://<your-aidome-server> --format raw
   to stderr.
 - The first run opens your browser to sign in. Over SSH, or wherever no
   browser can be opened, or with `--device-code`, it shows a code to enter in
-  a browser on any device instead. Later runs reuse or refresh the sign-in
-  silently until your session ends.
+  a browser on any device instead. Later runs reuse the identity-provider
+  sign-in and a cached gateway PAT until it is within an hour of expiry.
 - Personal access tokens keep working; this is an alternative for
   organizations that sign in with their own identity provider.
 
@@ -63,9 +63,10 @@ running `aidome-token` again, and that is cheap:
 | You run `aidome-token` | What it does | You see |
 |---|---|---|
 | The first time | Browser sign-in, or a device code without a browser | Your browser, or a code to enter in one |
-| While the cached token is still valid | Prints the cached token, without calling the identity provider | Nothing |
-| After the token expired | Gets a new one with the cached refresh token | Nothing |
-| After your session ended (signed out, password changed, the admin revoked it, or it reached the limit your admin set) | Signs in again, the same way | Your browser, or a code to enter in one |
+| While the cached gateway token has more than an hour left | Prints the cached PAT; no identity-provider sign-in or exchange | Nothing |
+| Within an hour of expiry or after expiry | Reuses or refreshes the identity-provider sign-in, then exchanges for a new PAT | Nothing |
+| With `--refresh` or `AIDOME_FORCE_REFRESH=1` | Forces a new exchange and rotates the PAT for this device | Nothing |
+| After your identity-provider session ends (signed out, password changed, or admin revoked it) | Signs in again, the same way, then exchanges for a PAT | Your browser, or a code to enter in one |
 
 So whether you have to do anything depends on how the tool gets its key:
 
@@ -107,7 +108,7 @@ wire_api = "responses"
 
 [model_providers.aidome.auth]
 command = "aidome-token"
-args = ["--server", "https://<your-aidome-server>", "--format", "raw"]
+args = ["--server", "https://<your-aidome-server>", "--client-name", "codex", "--format", "raw"]
 ```
 
 **Goose** (`~/.config/goose/custom_providers/aidome.json`; on Windows
@@ -125,7 +126,7 @@ token. Its default is an hour, as long as the token lasts, so set 300:
   "requires_auth": true,
   "auth": {
     "command": "aidome-token",
-    "args": ["--server", "https://<your-aidome-server>", "--format", "raw"],
+    "args": ["--server", "https://<your-aidome-server>", "--client-name", "goose", "--format", "raw"],
     "refresh_interval": 300
   }
 }
@@ -140,7 +141,7 @@ providers:
     base_url: "https://<your-aidome-server>/v1"
     api_mode: chat_completions
     model: <model-id>
-    key_cmd: "aidome-token --server https://<your-aidome-server> --format json"
+    key_cmd: "aidome-token --server https://<your-aidome-server> --client-name hermes --format json"
 ```
 
 ## Options
@@ -149,6 +150,8 @@ providers:
 |---|---|
 | `--server URL` | Your AIdome server. You can set `AIDOME_SERVER` instead. |
 | `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
+| `--client-name NAME` | Gateway client label (default `aidome-token`); use a distinct value per tool to isolate PAT reuse. |
+| `--refresh` | Force a fresh exchange and rotate this device's PAT. `AIDOME_FORCE_REFRESH=1` does the same. |
 | `--issuer URL` | Which issuer to use when the server offers several. |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
 | `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
@@ -179,19 +182,28 @@ the server never publishes. Your AIdome admin gives it to you; set it in
   `state`, ignores a redirect with any other `state`, refuses an answer whose
   `iss` names another issuer, and never logs or shows the code.
 - It refuses a plain `http` AIdome server except for `localhost`.
-- After sign-in, it sends the IdP token to the AIdome CLI exchange endpoint and
-  prints the returned gateway PAT. The PAT is never cached; the IdP sign-in may
-  be reused and exchanged on each invocation.
-- If the exchange endpoint returns an HTTP error, sign-in fails without printing
-  a token. If the endpoint is unreachable, the helper prints the short-lived IdP
-  token with a warning instead.
+- After sign-in, discovery controls the exchange: when it advertises
+  `cli_exchange: true` (at the top level or under `gateway_auth`), the helper
+  sends the IdP token and a stable hashed device ID to the exchange endpoint.
+  It caches the returned PAT securely per server and client name. If discovery
+  lacks the marker, it prints the raw IdP token for older Core versions. If
+  discovery returns 404 or is unreachable, explicitly provide `--issuer` and
+  `--client-id` to use the same legacy behavior. An unreachable exchange uses
+  the short-lived IdP token with a warning; HTTP 401/403 and other HTTP errors
+  fail without printing a token.
+- Exchange redirects are refused. In particular, a redirect to another origin
+  or an HTTPS downgrade fails closed without printing a token.
 
 ## Token cache
 
 The sign-in is cached in the OS keyring: Keychain on macOS, DPAPI on Windows,
-libsecret on Linux. Entra ID sign-ins are kept by MSAL; Google, Okta and
+libsecret on Linux. Gateway PATs use the same encrypted persistence mechanism,
+with a per-server and per-client-name cache; file fallback is owner-only and
+written atomically. A stable `dev-` identifier is derived from a hash of the
+local hostname and username and stored in the state directory; neither value
+is written to disk. Entra ID sign-ins are kept by MSAL; Google, Okta and
 Keycloak sign-ins are kept per issuer and client in a second encrypted file. Where no keyring is available, as on most headless
-Linux machines, it is cached in a file that only you can read, and the helper
+Linux machines, sign-ins and PATs use files that only you can read, and the helper
 says where:
 
 - Linux and macOS: `$XDG_CACHE_HOME/aidome-token/` (default `~/.cache/aidome-token/`)
@@ -270,7 +282,7 @@ gateway = GatewayConfig(
     base_url=f"{server}/v1",
     token_provider=lambda: (
         subprocess.run(
-            ["aidome-token", "--server", server, "--format", "raw"],
+            ["aidome-token", "--server", server, "--client-name", "python-sdk", "--format", "raw"],
             check=True,
             capture_output=True,
             text=True,
