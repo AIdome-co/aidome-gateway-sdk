@@ -65,6 +65,7 @@ def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
         app_factory=factory,
         stdout=out,
         stderr=err,
+        find_browser=lambda: None,
     )
 
     assert code == 0, err.getvalue()
@@ -120,6 +121,7 @@ def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(provider, scope, k
         sleep=lambda _seconds: None,
         stdout=out,
         stderr=err,
+        find_browser=lambda: None,
     )
 
     assert code == 0, err.getvalue()

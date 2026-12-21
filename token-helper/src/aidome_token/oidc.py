@@ -1,4 +1,9 @@
-"""Device-code sign-in (RFC 8628) at Google Workspace, Okta or Keycloak.
+"""Sign-in at Google Workspace, Okta or Keycloak.
+
+Okta and Keycloak sign in in the browser (authorization code with PKCE, see
+``loopback``) when one can be opened, else with a device code (RFC 8628).
+Google signs in with a device code only: its TVs and Limited Input client
+cannot take a browser redirect.
 
 Microsoft Entra ID goes through MSAL in ``cli``; every other identity provider
 the gateway trusts goes through this module, which speaks plain OAuth 2.0 with
@@ -20,6 +25,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, TextIO
 from urllib.parse import urlencode, urlparse
+
+from aidome_token import loopback
 
 CACHE_FILE_NAME = "oidc_token_cache.bin"
 # The name of the variable holding Google's client secret, not a secret itself.
@@ -108,7 +115,8 @@ def _post(opener: Callable[..., Any], url: str, form: dict[str, str]) -> dict[st
 
 
 def discover(issuer: str, opener: Callable[..., Any]) -> dict[str, str]:
-    """The device and token endpoints the issuer publishes."""
+    """The token endpoint the issuer publishes, and its device and browser
+    sign-in endpoints where it offers them."""
     request = urllib.request.Request(
         issuer + "/.well-known/openid-configuration", headers={"Accept": "application/json"}
     )
@@ -118,14 +126,12 @@ def discover(issuer: str, opener: Callable[..., Any]) -> dict[str, str]:
             f"{issuer} publishes configuration for another issuer; refusing to sign in."
         )
     endpoints = {}
-    for key in ("device_authorization_endpoint", "token_endpoint"):
+    for key in ("token_endpoint", "device_authorization_endpoint", "authorization_endpoint"):
         url = str(meta.get(key) or "")
-        if urlparse(url).scheme != "https":
-            raise OIDCError(
-                f"{issuer} offers no device-code sign-in ({key} is missing or not https). "
-                "Ask your AIdome admin to enable the device authorization grant for the client."
-            )
-        endpoints[key] = url
+        if urlparse(url).scheme == "https":
+            endpoints[key] = url
+    if "token_endpoint" not in endpoints:
+        raise OIDCError(f"{issuer} publishes no https token_endpoint; refusing to sign in.")
     return endpoints
 
 
@@ -187,6 +193,11 @@ def _device_flow(
     sleep: Callable[[float], None],
     clock: Callable[[], float],
 ) -> dict[str, Any]:
+    if "device_authorization_endpoint" not in endpoints:
+        raise OIDCError(
+            "The identity provider offers no device-code sign-in. Ask your AIdome admin "
+            "to enable the device authorization grant for the client."
+        )
     started = clock()
     code = _post(
         opener,
@@ -224,6 +235,44 @@ def _device_flow(
     raise OIDCError("Sign-in failed. The device code expired before you signed in.")
 
 
+def _browser_flow(
+    endpoints: dict[str, str],
+    issuer: str,
+    client_id: str,
+    scopes: list[str],
+    client_secret: str | None,
+    opener: Callable[..., Any],
+    stderr: TextIO,
+    browser: loopback.Browser,
+) -> dict[str, Any]:
+    try:
+        code, redirect_uri, verifier = loopback.wait_for_code(
+            endpoints["authorization_endpoint"],
+            {"client_id": client_id, "scope": " ".join(scopes)},
+            issuer=issuer,
+            browser=browser,
+            stderr=stderr,
+            port=loopback.REDIRECT_PORT,
+        )
+    except loopback.PortInUse:
+        raise
+    except loopback.BrowserSignInError as exc:
+        raise OIDCError(str(exc)) from None
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+        "code_verifier": verifier,
+    }
+    if client_secret:
+        form["client_secret"] = client_secret
+    body = _post(opener, endpoints["token_endpoint"], form)
+    if body.get("error"):
+        raise OIDCError(f"Sign-in failed. {_error(body)}")
+    return body
+
+
 def sign_in(
     target: dict[str, Any],
     client_id: str,
@@ -235,8 +284,13 @@ def sign_in(
     logout: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] | None = None,
+    browser: loopback.Browser | None = None,
 ) -> dict[str, Any] | None:
-    """``{"token", "expires_on"}`` for the gateway, or None after a logout."""
+    """``{"token", "expires_on"}`` for the gateway, or None after a logout.
+
+    With a ``browser``, a new sign-in happens there; without one, or when the
+    provider or the redirect port rules it out, with a device code.
+    """
     clock = clock or time.time
     provider = str(target.get("provider") or "")
     issuer = check_issuer(provider, str(target.get("issuer") or ""))
@@ -272,6 +326,13 @@ def sign_in(
         body = _post(opener, endpoints["token_endpoint"], form)
         if body.get("error") or not body.get(kind):
             body = {}  # the session ended, or the refresh carries no token of this kind
+    if not body and browser and provider != "google" and "authorization_endpoint" in endpoints:
+        try:
+            body = _browser_flow(
+                endpoints, issuer, client_id, scopes, client_secret, opener, stderr, browser
+            )
+        except loopback.PortInUse as exc:
+            print(f"{exc} Signing in with a device code instead.", file=stderr, flush=True)
     if not body:
         body = _device_flow(
             endpoints, client_id, scopes, client_secret, opener, stderr, sleep, clock
