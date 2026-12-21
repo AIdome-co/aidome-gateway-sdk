@@ -10,17 +10,19 @@ aidome-token --server https://<your-aidome-server> --format raw
 
 - **stdout** carries the token and nothing else. Sign-in prompts and errors go
   to stderr.
-- The first run shows a device code: open the link, enter the code and sign
-  in. Later runs reuse or refresh the sign-in silently until your session ends.
+- The first run opens your browser to sign in. Over SSH, or wherever no
+  browser can be opened, or with `--device-code`, it shows a code to enter in
+  a browser on any device instead. Later runs reuse or refresh the sign-in
+  silently until your session ends.
 - Personal access tokens keep working; this is an alternative for
   organizations that sign in with their own identity provider.
 
-| Identity provider | Signs in through | Sends the gateway |
-|---|---|---|
-| Microsoft Entra ID | MSAL, device code | access token |
-| Google Workspace | OAuth 2.0 device code | ID token (Google's access tokens are opaque) |
-| Okta (custom authorization server) | OAuth 2.0 device code | access token |
-| Keycloak | OAuth 2.0 device code | access token |
+| Identity provider | Signs in through | Without a browser | Sends the gateway |
+|---|---|---|---|
+| Microsoft Entra ID | MSAL, in the browser | device code | access token |
+| Google Workspace | device code only (see [Google Workspace](#google-workspace)) | device code | ID token (Google's access tokens are opaque) |
+| Okta (custom authorization server) | authorization code + PKCE, in the browser | device code | access token |
+| Keycloak | authorization code + PKCE, in the browser | device code | access token |
 
 ## Install
 
@@ -60,10 +62,10 @@ running `aidome-token` again, and that is cheap:
 
 | You run `aidome-token` | What it does | You see |
 |---|---|---|
-| The first time | Device-code sign-in | A code to enter in the browser |
+| The first time | Browser sign-in, or a device code without a browser | Your browser, or a code to enter in one |
 | While the cached token is still valid | Prints the cached token, without calling the identity provider | Nothing |
 | After the token expired | Gets a new one with the cached refresh token | Nothing |
-| After your session ended (signed out, password changed, the admin revoked it, or it reached the limit your admin set) | Device-code sign-in again | A code to enter in the browser |
+| After your session ended (signed out, password changed, the admin revoked it, or it reached the limit your admin set) | Signs in again, the same way | Your browser, or a code to enter in one |
 
 So whether you have to do anything depends on how the tool gets its key:
 
@@ -80,8 +82,8 @@ long-running service, is better served by a personal access token.
 ### Tools that run the helper for you
 
 These tools run `aidome-token` in the background and give it only a few seconds
-to answer, too short to enter a device code. **Run it once in a terminal first**
-so a sign-in is cached:
+to answer, too short to sign in. **Run it once in a terminal first** so a
+sign-in is cached:
 
 ```sh
 aidome-token --server https://<your-aidome-server> --format raw > /dev/null
@@ -149,7 +151,8 @@ providers:
 | `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
 | `--issuer URL` | Which issuer to use when the server offers several. |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
-| `--username UPN` | Entra ID only: which cached account to use when you have several. |
+| `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
+| `--device-code` | Sign in with a code entered in a browser on any device, instead of opening one here. The default where no browser can be opened: over SSH, or on Linux without a display. |
 | `--logout` | Forget the cached sign-in for that issuer and client. |
 
 Google sign-in also needs the client secret of the Google OAuth client, which
@@ -171,6 +174,10 @@ the server never publishes. Your AIdome admin gives it to you; set it in
 - For Google, Okta and Keycloak it reads the endpoints from the issuer's own
   `/.well-known/openid-configuration`, refuses one that names another issuer,
   and uses only `https` endpoints.
+- Browser sign-in listens on `127.0.0.1` only, for one sign-in at a time, and
+  closes the port when the answer arrives. It sends PKCE (S256) and a random
+  `state`, ignores a redirect with any other `state`, refuses an answer whose
+  `iss` names another issuer, and never logs or shows the code.
 - It refuses a plain `http` AIdome server except for `localhost`.
 
 ## Token cache
@@ -194,6 +201,9 @@ active and listed in the discovery document.
 The app registration the helper signs in as needs:
 
 - **Expose an API**, with its application ID as the issuer's audience.
+- **Authentication**, platform **Mobile and desktop applications**, redirect
+  URI `http://localhost`, for the browser sign-in. Entra ID accepts it on any
+  port, which MSAL picks.
 - **Allow public client flows** set to *Yes* (Authentication blade), for the
   device code sign-in.
 - `api.requestedAccessTokenVersion` set to `2` in the app manifest, so Entra
@@ -206,7 +216,9 @@ The app registration the helper signs in as needs:
 
 - In the Google Cloud console, create an OAuth client of type **TVs and
   Limited Input devices**. Google allows only the `openid`, `email` and
-  `profile` scopes for it, which is what the helper asks for.
+  `profile` scopes for it, which is what the helper asks for. Google gives
+  this client type no browser redirect, so Google sign-in always uses a
+  device code.
 - Trusted issuer: issuer `https://accounts.google.com`, audience the client ID
   (Google ID tokens carry it as `aud`).
 - Give developers the client secret for `AIDOME_TOKEN_CLIENT_SECRET`. Google
@@ -214,17 +226,22 @@ The app registration the helper signs in as needs:
 
 ### Okta
 
-- Create an OIDC **Native** app with the **Device Authorization** grant type.
+- Create an OIDC **Native** app with the **Authorization Code** and **Device
+  Authorization** grant types, and the sign-in redirect URI
+  `http://127.0.0.1:53682/callback`. Okta matches the port too, so it must be
+  exactly this.
 - Use a custom authorization server (for example `default`), and allow the
-  Device Authorization grant in its access policy rule.
+  Authorization Code and Device Authorization grants in its access policy
+  rule.
 - Trusted issuer: `https://<your-okta-domain>/oauth2/<server-id>`, audience the
   authorization server's audience. The helper asks for `openid profile
   offline_access`, so Okta returns a refresh token.
 
 ### Keycloak
 
-- Create a public OpenID Connect client and turn on **OAuth 2.0 Device
-  Authorization Grant** in its capability config.
+- Create a public OpenID Connect client. In its capability config keep
+  **Standard flow** on and turn on **OAuth 2.0 Device Authorization Grant**.
+  Add `http://127.0.0.1:53682/callback` to **Valid redirect URIs**.
 - Trusted issuer: `https://<your-keycloak>/realms/<realm>`. Add an audience
   mapper to the client so its access tokens carry the audience the trusted
   issuer expects.

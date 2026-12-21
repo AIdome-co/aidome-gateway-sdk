@@ -8,8 +8,10 @@ The server's public discovery document (``/.well-known/aidome-client.json``)
 names the identity providers it trusts, the client to sign in as and the
 scopes. Microsoft Entra ID signs in through MSAL (``gateway_auth.entra``);
 Google Workspace, Okta and Keycloak through a standard device-code flow
-(``gateway_auth.oidc``, see ``oidc``). The first run signs in with a device
-code; later runs reuse or refresh the cached sign-in until the session ends.
+(``gateway_auth.oidc``, see ``oidc``). The first run signs in in the browser,
+or with a device code where no browser can be opened (over SSH) or with
+``--device-code``; later runs reuse or refresh the cached sign-in until the
+session ends.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from datetime import UTC, datetime
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
-from aidome_token import oidc
+from aidome_token import loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 CACHE_FILE_NAME = "msal_token_cache.bin"
@@ -159,12 +161,37 @@ def _tenant_accounts(app: Any, tenant: str, username: str | None) -> list[dict[s
 
 
 def acquire(
-    app: Any, scopes: list[str], tenant: str, username: str | None, stderr: TextIO
+    app: Any,
+    scopes: list[str],
+    tenant: str,
+    username: str | None,
+    stderr: TextIO,
+    interactive: bool = False,
 ) -> dict[str, Any]:
     for account in _tenant_accounts(app, tenant, username):
         silent: dict[str, Any] | None = app.acquire_token_silent(scopes, account=account)
         if silent and "access_token" in silent:
             return silent
+    if interactive:
+        # MSAL listens on http://localhost:<any port>, which Entra ID matches
+        # against a registered http://localhost.
+        signed_in: dict[str, Any] | None = app.acquire_token_interactive(
+            scopes,
+            login_hint=username,
+            timeout=loopback.TIMEOUT,
+            on_before_launching_ui=lambda **_: print(
+                "Opening your browser to sign in.", file=stderr, flush=True
+            ),
+        )
+        if not signed_in or "access_token" not in signed_in:
+            failed = signed_in or {}
+            detail = failed.get("error_description") or failed.get("error") or ""
+            raise SignInError(
+                f"Sign-in in the browser failed. {detail} If the browser showed a redirect "
+                "URI error, ask your AIdome admin to add http://localhost as a mobile and "
+                "desktop redirect URI, or run with --device-code."
+            )
+        return signed_in
     flow = app.initiate_device_flow(scopes=scopes)
     if "user_code" not in flow:
         raise SignInError(
@@ -266,6 +293,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--username", help="Entra ID: the cached account to use when you have several."
     )
+    parser.add_argument(
+        "--device-code",
+        action="store_true",
+        help="Sign in with a code entered on another device instead of opening a browser "
+        "(the default where no browser can be opened, such as over SSH).",
+    )
     parser.add_argument("--logout", action="store_true", help="Forget the cached sign-in.")
     return parser
 
@@ -279,10 +312,12 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
+    find_browser: Callable[[], loopback.Browser | None] = loopback.system_browser,
 ) -> int:
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     args = _parser().parse_args(argv)
+    browser = None if args.device_code else find_browser()
     try:
         if not args.server:
             raise SignInError("--server is required (or set AIDOME_SERVER).")
@@ -296,7 +331,9 @@ def main(
                 "the application (client) ID your AIdome admin gives you."
             )
         if target["provider"] != "entra":
-            return _sign_in_oidc(target, client_id, args, opener, oidc_store, sleep, stdout, stderr)
+            return _sign_in_oidc(
+                target, client_id, args, opener, oidc_store, sleep, stdout, stderr, browser
+            )
         authority = authority_for(target)
         scopes = [s for s in target.get("scopes") or [] if isinstance(s, str) and s]
         if not scopes:
@@ -309,7 +346,7 @@ def main(
                 app.remove_account(account)
             return 0
 
-        result = acquire(app, scopes, tenant, args.username, stderr)
+        result = acquire(app, scopes, tenant, args.username, stderr, browser is not None)
     except SignInError as exc:
         print(f"aidome-token: {exc}", file=stderr)
         return 1
@@ -346,6 +383,7 @@ def _sign_in_oidc(
     sleep: Callable[[float], None],
     stdout: TextIO,
     stderr: TextIO,
+    browser: loopback.Browser | None = None,
 ) -> int:
     try:
         if store is None:
@@ -360,6 +398,7 @@ def _sign_in_oidc(
             client_secret=os.environ.get(oidc.CLIENT_SECRET_ENV) or None,
             logout=args.logout,
             sleep=sleep,
+            browser=browser,
         )
     except oidc.OIDCError as exc:
         print(f"aidome-token: {exc}", file=stderr)

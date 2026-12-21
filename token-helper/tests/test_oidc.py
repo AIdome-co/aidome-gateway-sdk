@@ -3,12 +3,13 @@
 import base64
 import io
 import json
+import socket
 import urllib.error
 from urllib.parse import parse_qs
 
 import pytest
 
-from aidome_token import cli, oidc
+from aidome_token import cli, loopback, oidc
 
 SERVER = "https://aidome.example.com"
 CLIENT = "aidome-gateway-cli"
@@ -120,7 +121,7 @@ class Clock:
         self.now += seconds
 
 
-def run(argv, idp, store=None, clock=None):
+def run(argv, idp, store=None, clock=None, browser=None):
     clock = clock or Clock()
     store = store or oidc.TokenStore(Persistence())
     out, err = io.StringIO(), io.StringIO()
@@ -131,6 +132,7 @@ def run(argv, idp, store=None, clock=None):
         sleep=clock.sleep,
         stdout=out,
         stderr=err,
+        find_browser=lambda: browser,
     )
     return code, out.getvalue(), err.getvalue()
 
@@ -357,7 +359,7 @@ def test_an_endpoint_that_is_not_https_is_refused(clock):
     code, _out, err = run([], idp, clock=clock)
 
     assert code == 1
-    assert "token_endpoint is missing or not https" in err
+    assert "publishes no https token_endpoint" in err
     assert idp.posts("/device") == []
 
 
@@ -427,3 +429,167 @@ def test_scopes_from_the_server_replace_the_defaults(clock):
 def test_an_unreadable_cache_is_treated_as_empty():
     assert oidc.TokenStore(Persistence("not json")).get("x") == {}
     assert oidc.TokenStore(Persistence("[1]")).get("x") == {}
+
+
+def browser_meta(issuer):
+    return metadata(issuer, authorization_endpoint=f"{issuer}/authorize")
+
+
+def test_with_a_browser_keycloak_signs_in_there_with_pkce(clock, any_port, fake_browser):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, browser_meta(KEYCLOAK))
+    idp.token({"access_token": "eyJ.kc", "refresh_token": "rt", "expires_in": 300})
+    browser = fake_browser({"code": "the-code"})
+
+    code, out, err = run([], idp, clock=clock, browser=browser)
+
+    assert code == 0, err
+    assert out == "eyJ.kc"
+    assert browser.urls[0].startswith(f"{KEYCLOAK}/authorize?")
+    sent = browser.params
+    exchange = idp.posts("/token")
+    assert exchange == [
+        {
+            "grant_type": "authorization_code",
+            "code": "the-code",
+            "redirect_uri": sent["redirect_uri"],
+            "client_id": CLIENT,
+            "code_verifier": exchange[0]["code_verifier"],
+        }
+    ]
+    assert loopback.s256(exchange[0]["code_verifier"]) == sent["code_challenge"]
+    assert idp.posts("/device") == []
+    assert clock.sleeps == []
+
+
+def test_the_browser_sign_in_is_cached_and_refreshed_like_a_device_one(
+    clock, any_port, fake_browser
+):
+    store = oidc.TokenStore(Persistence())
+    idp = Idp(discovery(entry("okta", OKTA)), OKTA, browser_meta(OKTA))
+    idp.token(
+        {"access_token": "eyJ.first", "refresh_token": "rt", "expires_in": 300},
+        {"access_token": "eyJ.second", "expires_in": 300},
+    )
+    run([], idp, store=store, clock=clock, browser=fake_browser())
+
+    clock.now += 600
+    browser = fake_browser()
+    code, out, _err = run([], idp, store=store, clock=clock, browser=browser)
+
+    assert code == 0
+    assert out == "eyJ.second"
+    assert browser.urls == []
+    assert idp.posts("/token")[-1]["grant_type"] == "refresh_token"
+
+
+def test_okta_asks_for_its_default_scopes_in_the_browser(clock, any_port, fake_browser):
+    idp = Idp(discovery(entry("okta", OKTA)), OKTA, browser_meta(OKTA))
+    idp.token({"access_token": "eyJ.okta", "expires_in": 300})
+    browser = fake_browser()
+
+    run([], idp, clock=clock, browser=browser)
+
+    assert browser.params["scope"] == "openid profile offline_access"
+
+
+def test_google_signs_in_with_a_device_code_even_with_a_browser(clock, monkeypatch, fake_browser):
+    monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "s")
+    idp = Idp(discovery(entry("google", GOOGLE)), GOOGLE, browser_meta(GOOGLE))
+    idp.token({"id_token": jwt(NOW + 1800), "expires_in": 3599})
+    browser = fake_browser()
+
+    code, _out, err = run([], idp, clock=clock, browser=browser)
+
+    assert code == 0, err
+    assert browser.urls == []
+    assert len(idp.posts("/device")) == 1
+
+
+def test_device_code_flag_skips_the_browser(clock, fake_browser):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, browser_meta(KEYCLOAK))
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+    browser = fake_browser()
+
+    code, _out, err = run(["--device-code"], idp, clock=clock, browser=browser)
+
+    assert code == 0
+    assert browser.urls == []
+    assert "WDJB-MJHT" in err
+
+
+def test_an_issuer_without_an_authorization_endpoint_uses_a_device_code(clock, fake_browser):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+    browser = fake_browser()
+
+    code, _out, _err = run([], idp, clock=clock, browser=browser)
+
+    assert code == 0
+    assert browser.urls == []
+    assert len(idp.posts("/device")) == 1
+
+
+def test_a_taken_redirect_port_falls_back_to_a_device_code(clock, monkeypatch, fake_browser):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, browser_meta(KEYCLOAK))
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+    browser = fake_browser()
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        monkeypatch.setattr(loopback, "REDIRECT_PORT", taken.getsockname()[1])
+
+        code, out, err = run([], idp, clock=clock, browser=browser)
+
+    assert code == 0, err
+    assert out == "eyJ.kc"
+    assert "Signing in with a device code instead" in err
+    assert browser.urls == []
+    assert len(idp.posts("/device")) == 1
+
+
+def test_a_refused_code_exchange_prints_no_token(clock, any_port, fake_browser):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, browser_meta(KEYCLOAK))
+    idp.token({"error": "invalid_grant", "error_description": "Code not valid"})
+
+    code, out, err = run([], idp, clock=clock, browser=fake_browser())
+
+    assert code == 1
+    assert out == ""
+    assert "Code not valid" in err
+
+
+def test_a_sign_in_denied_in_the_browser_prints_no_token(clock, any_port, fake_browser):
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, browser_meta(KEYCLOAK))
+    browser = fake_browser({"error": "access_denied"})
+
+    code, out, err = run([], idp, clock=clock, browser=browser)
+
+    assert code == 1
+    assert out == ""
+    assert "access_denied" in err
+    assert idp.posts("/token") == []
+
+
+def test_a_client_secret_goes_with_the_code_exchange_too(
+    clock, any_port, monkeypatch, fake_browser
+):
+    monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "kc-secret")
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, browser_meta(KEYCLOAK))
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+
+    run([], idp, clock=clock, browser=fake_browser())
+
+    assert idp.posts("/token")[0]["client_secret"] == "kc-secret"
+
+
+def test_an_authorization_endpoint_that_is_not_https_is_not_used(clock, fake_browser):
+    meta = metadata(KEYCLOAK, authorization_endpoint="http://sso.example.com/realms/corp/auth")
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK, meta)
+    idp.token({"access_token": "eyJ.kc", "expires_in": 300})
+    browser = fake_browser()
+
+    code, _out, _err = run([], idp, clock=clock, browser=browser)
+
+    assert code == 0
+    assert browser.urls == []
+    assert len(idp.posts("/device")) == 1

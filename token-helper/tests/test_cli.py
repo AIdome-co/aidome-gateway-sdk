@@ -75,6 +75,8 @@ class FakeApp:
         self.silent_result = None
         self.device_result = {"access_token": "eyJ.device", "expires_in": 3599}
         self.device_flows = 0
+        self.interactive_calls = []
+        self.interactive_result = {"access_token": "eyJ.browser", "expires_in": 3599}
         self.silent_calls = []
         self.removed = []
         self.token_cache = FakeCache()
@@ -94,6 +96,11 @@ class FakeApp:
     def acquire_token_by_device_flow(self, flow):
         return self.device_result
 
+    def acquire_token_interactive(self, scopes, **kwargs):
+        self.interactive_calls.append((scopes, kwargs))
+        kwargs["on_before_launching_ui"](ui="browser")
+        return self.interactive_result
+
     def remove_account(self, account):
         self.removed.append(account)
 
@@ -103,7 +110,7 @@ def _reset():
     FakeApp.instances = []
 
 
-def run(argv, doc, app_setup=None):
+def run(argv, doc, app_setup=None, browser=None):
     opener = Opener(doc)
 
     def factory(client_id, authority):
@@ -113,7 +120,14 @@ def run(argv, doc, app_setup=None):
         return app
 
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, opener=opener, app_factory=factory, stdout=out, stderr=err)
+    code = cli.main(
+        argv,
+        opener=opener,
+        app_factory=factory,
+        stdout=out,
+        stderr=err,
+        find_browser=lambda: browser,
+    )
     return code, out.getvalue(), err.getvalue(), opener
 
 
@@ -336,3 +350,61 @@ def test_a_discovery_document_that_is_not_an_object_is_refused():
     assert code == 1
     assert out == ""
     assert "not a JSON discovery document" in err
+
+
+def test_with_a_browser_entra_signs_in_there_instead_of_with_a_device_code():
+    argv = ["--server", SERVER, "--username", "dev@corp.example"]
+    code, out, err, _ = run(argv, discovery(target()), browser=lambda url: True)
+
+    assert code == 0
+    assert out == "eyJ.browser"
+    assert "Opening your browser" in err
+    app = FakeApp.instances[0]
+    assert app.device_flows == 0
+    scopes, kwargs = app.interactive_calls[0]
+    assert scopes == [f"{CLIENT}/.default"]
+    assert kwargs["login_hint"] == "dev@corp.example"
+    assert kwargs["timeout"] == 300
+
+
+def test_a_cached_account_still_signs_in_silently_when_a_browser_is_there():
+    def setup(app):
+        app.accounts = [{"username": "dev@corp.example", "home_account_id": f"y.{TENANT}"}]
+        app.silent_result = {"access_token": "eyJ.silent", "expires_in": 3000}
+
+    code, out, _err, _ = run(
+        ["--server", SERVER], discovery(target()), setup, browser=lambda url: True
+    )
+
+    assert code == 0
+    assert out == "eyJ.silent"
+    assert FakeApp.instances[0].interactive_calls == []
+
+
+def test_device_code_flag_skips_the_browser():
+    code, out, err, _ = run(
+        ["--server", SERVER, "--device-code"], discovery(target()), browser=lambda url: True
+    )
+
+    assert code == 0
+    assert out == "eyJ.device"
+    assert "enter ABCD" in err
+    assert FakeApp.instances[0].interactive_calls == []
+
+
+def test_a_failed_browser_sign_in_says_which_redirect_uri_to_register():
+    def setup(app):
+        app.interactive_result = {
+            "error": "access_denied",
+            "error_description": "AADSTS50011: The redirect URI does not match.",
+        }
+
+    code, out, err, _ = run(
+        ["--server", SERVER], discovery(target()), setup, browser=lambda url: True
+    )
+
+    assert code == 1
+    assert out == ""
+    assert "AADSTS50011" in err
+    assert "http://localhost" in err
+    assert "--device-code" in err
