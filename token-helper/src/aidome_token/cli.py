@@ -1,8 +1,9 @@
 """Sign in to the AIdome AI Gateway with your company's identity provider.
 
 ``aidome-token --server https://<your-aidome-server> --format raw`` prints a
-token for the gateway on stdout and nothing else, so a tool can read it as its
-API key. Sign-in prompts go to stderr.
+token for the gateway on stdout and nothing else. For Microsoft Entra ID, it
+exchanges the Entra access token for a fresh 7-day AIdome gateway token on
+every run and never caches that gateway token. Sign-in prompts go to stderr.
 
 The server's public discovery document (``/.well-known/aidome-client.json``)
 names the identity providers it trusts, the client to sign in as and the
@@ -267,6 +268,47 @@ def _default_app_factory(stderr: TextIO) -> AppFactory:
     return factory
 
 
+def exchange_gateway_token(
+    base: str, entra_token: str, opener: Callable[..., Any]
+) -> dict[str, Any]:
+    """Exchange an Entra access token for a server-issued gateway PAT."""
+    endpoint = base + "/api/client/v1/gateway-token/"
+    body = json.dumps({"token": entra_token}).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=15) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise SignInError(f"Gateway-token exchange answered HTTP {exc.code}.") from None
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise SignInError(f"Could not exchange the Entra token with {base}: {reason}.") from None
+    except ValueError:
+        raise SignInError("Gateway-token exchange returned invalid JSON.") from None
+
+    if not isinstance(payload, dict):
+        raise SignInError("Gateway-token exchange returned an invalid response.")
+    token = payload.get("token")
+    expires_at = payload.get("expires_at")
+    expires_in = payload.get("expires_in")
+    if (
+        not isinstance(token, str)
+        or not token
+        or not isinstance(expires_at, str)
+        or not expires_at
+        or isinstance(expires_in, bool)
+        or not isinstance(expires_in, int)
+        or expires_in <= 0
+    ):
+        raise SignInError("Gateway-token exchange returned an incomplete response.")
+    return {"token": token, "expires_at": expires_at, "expires_in": expires_in}
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aidome-token",
@@ -284,7 +326,7 @@ def _parser() -> argparse.ArgumentParser:
         "--format",
         choices=("raw", "json"),
         default="raw",
-        help="raw: the token alone (default); json: token, type and expiry.",
+        help="raw: the gateway token alone (default); json: token and expiry.",
     )
     parser.add_argument("--issuer", help="The issuer to use when the server offers several.")
     parser.add_argument(
@@ -347,12 +389,32 @@ def main(
             return 0
 
         result = acquire(app, scopes, tenant, args.username, stderr, browser is not None)
+        entra_token = result.get("access_token")
+        if not isinstance(entra_token, str) or not entra_token:
+            raise SignInError("Sign-in did not return an Entra access token.")
+        gateway_token = exchange_gateway_token(base, entra_token, opener or urllib.request.urlopen)
     except SignInError as exc:
         print(f"aidome-token: {exc}", file=stderr)
         return 1
 
-    expires_on = int(time.time()) + int(result.get("expires_in") or 0)
-    return _print(result["access_token"], expires_on, args.format, stdout)
+    return _print_gateway_token(gateway_token, args.format, stdout)
+
+
+def _print_gateway_token(payload: dict[str, Any], fmt: str, stdout: TextIO) -> int:
+    if fmt == "json":
+        json.dump(
+            {
+                "token": payload["token"],
+                "expires_in": payload["expires_in"],
+                "expires_at": payload["expires_at"],
+            },
+            stdout,
+        )
+        stdout.write("\n")
+    else:
+        stdout.write(payload["token"])
+    stdout.flush()
+    return 0
 
 
 def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:

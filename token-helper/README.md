@@ -19,7 +19,7 @@ aidome-token --server https://<your-aidome-server> --format raw
 
 | Identity provider | Signs in through | Without a browser | Sends the gateway |
 |---|---|---|---|
-| Microsoft Entra ID | MSAL, in the browser | device code | access token |
+| Microsoft Entra ID | MSAL, in the browser | device code | fresh 7-day AIdome gateway token (exchanged from the Entra access token) |
 | Google Workspace | device code only (see [Google Workspace](#google-workspace)) | device code | ID token (Google's access tokens are opaque) |
 | Okta (custom authorization server) | authorization code + PKCE, in the browser | device code | access token |
 | Keycloak | authorization code + PKCE, in the browser | device code | access token |
@@ -56,16 +56,19 @@ export OPENAI_API_KEY="$(aidome-token --server https://<your-aidome-server> --fo
 
 ## When the token expires
 
-The token the helper prints lasts about an hour; your identity provider decides
-exactly how long. Nothing renews a token a tool already holds. What renews it is
-running `aidome-token` again, and that is cheap:
+For Microsoft Entra ID, each run exchanges the cached or newly acquired Entra
+access token for a fresh AIdome gateway token with a fixed seven-day lifetime.
+The gateway token is never cached locally; a tool that stores it once still
+needs to run the helper again when that seven-day token expires. Other identity
+providers continue to send their provider-issued tokens and use their own
+lifetimes.
 
-| You run `aidome-token` | What it does | You see |
-|---|---|---|
-| The first time | Browser sign-in, or a device code without a browser | Your browser, or a code to enter in one |
-| While the cached token is still valid | Prints the cached token, without calling the identity provider | Nothing |
-| After the token expired | Gets a new one with the cached refresh token | Nothing |
-| After your session ended (signed out, password changed, the admin revoked it, or it reached the limit your admin set) | Signs in again, the same way | Your browser, or a code to enter in one |
+| You run `aidome-token` | Entra ID behavior |
+|---|---|
+| The first time | Browser sign-in, or a device code without a browser; then one gateway-token exchange |
+| While the Entra sign-in is cached | Uses MSAL silently, then mints a new seven-day gateway token |
+| After the Entra access token expires | MSAL refreshes it, then mints a new seven-day gateway token |
+| After your Entra session ends (signed out, password changed, or revoked) | Signs in again, then mints a new gateway token |
 
 So whether you have to do anything depends on how the tool gets its key:
 
@@ -148,7 +151,7 @@ providers:
 | Option | Meaning |
 |---|---|
 | `--server URL` | Your AIdome server. You can set `AIDOME_SERVER` instead. |
-| `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
+| `--format raw\|json` | `raw` (default): the gateway token alone for Entra. Entra `json`: `token`, `expires_in` (seconds) and `expires_at` (ISO 8601). Other identity providers retain their provider-token JSON fields. |
 | `--issuer URL` | Which issuer to use when the server offers several. |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
 | `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
@@ -182,11 +185,12 @@ the server never publishes. Your AIdome admin gives it to you; set it in
 
 ## Token cache
 
-The sign-in is cached in the OS keyring: Keychain on macOS, DPAPI on Windows,
-libsecret on Linux. Entra ID sign-ins are kept by MSAL; Google, Okta and
-Keycloak sign-ins are kept per issuer and client in a second encrypted file. Where no keyring is available, as on most headless
-Linux machines, it is cached in a file that only you can read, and the helper
-says where:
+The Entra sign-in is cached in MSAL, but the gateway PAT produced from it is
+never persisted. Google, Okta and Keycloak sign-ins are kept per issuer and
+client in a second encrypted file. Both sign-in caches use the OS keyring:
+Keychain on macOS, DPAPI on Windows, libsecret on Linux. Where no keyring is
+available, as on most headless Linux machines, cached sign-in state is stored in
+a file that only you can read, and the helper says where:
 
 - Linux and macOS: `$XDG_CACHE_HOME/aidome-token/` (default `~/.cache/aidome-token/`)
 - Windows: `%LOCALAPPDATA%\aidome-token\`

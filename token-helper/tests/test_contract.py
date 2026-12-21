@@ -52,6 +52,17 @@ def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
 
     def opener(request, timeout):
         seen_urls.append(request.full_url)
+        if request.full_url.endswith("/api/client/v1/gateway-token/"):
+            return _Response(
+                json.dumps(
+                    {
+                        "token": "aid_pat.fixture",
+                        "expires_in": 604800,
+                        "expires_at": "2026-12-28T10:00:00+00:00",
+                        "pat_id": "fixture-pat-id",
+                    }
+                ).encode()
+            )
         return _Response(body)
 
     def factory(client_id, authority):
@@ -69,8 +80,11 @@ def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
     )
 
     assert code == 0, err.getvalue()
-    assert out.getvalue() == "eyJ.fixture"
-    assert seen_urls == ["https://gateway.example.test/.well-known/aidome-client.json"]
+    assert out.getvalue() == "aid_pat.fixture"
+    assert seen_urls == [
+        "https://gateway.example.test/.well-known/aidome-client.json",
+        "https://gateway.example.test/api/client/v1/gateway-token/",
+    ]
     assert apps[0].client_id == CLIENT
     assert apps[0].authority == f"https://login.microsoftonline.com/{TENANT}"
     assert apps[0].device_scopes == [f"{CLIENT}/.default"]
