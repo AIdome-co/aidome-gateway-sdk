@@ -19,6 +19,8 @@ export {
   ValidationError,
 } from "./errors.js";
 export { GatewayClient } from "./client.js";
+export { aidomeTokenProvider } from "./tokenProvider.js";
+export type { AidomeTokenProviderOptions } from "./tokenProvider.js";
 export type { FIMCompletionRequest, RerankRequest, RerankResponse, RerankResult } from "./client.js";
 export { createAnthropicClient, createAsyncOpenAIClient, createOpenAIClient } from "./inference.js";
 export { extractGatewayMetadata, extractStreamMetadata } from "./metadata.js";
