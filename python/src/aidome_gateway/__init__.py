@@ -48,6 +48,7 @@ from .models import (
     ModelList,
     ModelPricing,
 )
+from .token_provider import aidome_token_provider
 
 __version__ = "0.2.0.dev0"
 
@@ -89,6 +90,7 @@ __all__ = [
     "ValidationError",
     "extract_gateway_metadata",
     "extract_stream_metadata",
+    "aidome_token_provider",
     "anthropic_client",
     "async_anthropic_client",
     "async_openai_client",

@@ -375,30 +375,32 @@ The app registration the helper signs in as needs:
   has no device-code sign-in, so where no browser can be opened, use a client
   of your own as above.
 
-## Use it from the Python SDK
+## Use it from the SDK
 
-The SDK calls `token_provider` for every request, so each request runs
-`aidome-token`, which returns the cached token or renews it. The token never
-expires under a running program; only the end of your session needs you.
+`aidome_token_provider()` (Python) and `aidomeTokenProvider()` (TypeScript) run
+`aidome-token --format json` on the first request and keep the token in memory
+until a minute before it expires, then run it again. The helper renews silently
+from its own cache, so a browser opens only when your sign-in has ended. Its
+prompts go to your terminal; errors never include the token. Leave out the
+server to use `AIDOME_SERVER`.
 
 ```python
-import subprocess
-
-from aidome_gateway import GatewayConfig
+from aidome_gateway import GatewayConfig, aidome_token_provider
 
 server = "https://<your-aidome-server>"
-gateway = GatewayConfig(
-    base_url=f"{server}/v1",
-    token_provider=lambda: (
-        subprocess.run(
-            ["aidome-token", "--server", server, "--format", "raw"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-    ),
-)
+gateway = GatewayConfig(f"{server}/v1", aidome_token_provider(server))
 ```
+
+```ts
+import { GatewayConfig, aidomeTokenProvider } from "@aidome/gateway-sdk";
+
+const server = "https://<your-aidome-server>";
+const gateway = new GatewayConfig({ baseURL: `${server}/v1`, tokenProvider: aidomeTokenProvider({ server }) });
+```
+
+Pass `extra_args` / `extraArgs` for flags such as `--device-code` or `--issuer`.
+The TypeScript provider is synchronous, so the first request waits for the
+sign-in; sign in once with `aidome-token` before starting a server process.
 
 ## Development
 
