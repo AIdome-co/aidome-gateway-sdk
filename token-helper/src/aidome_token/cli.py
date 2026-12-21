@@ -17,11 +17,15 @@ When the server does not list an issuer, ``--issuer`` with ``--client-id``
 (and ``--scopes`` where the defaults do not fit) names it instead, so an admin
 can hand out the whole command, for example through MDM. The gateway still
 accepts only tokens from issuers it trusts.
+
+``aidome-token setup`` signs in once and then writes the Codex, OpenCode 2.x,
+Goose and Hermes settings that run this command (see ``configure``).
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -34,7 +38,7 @@ from datetime import UTC, datetime
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
-from aidome_token import loopback, oidc
+from aidome_token import configure, loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 CACHE_FILE_NAME = "msal_token_cache.bin"
@@ -384,9 +388,26 @@ def main(
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     find_browser: Callable[[], loopback.Browser | None] = loopback.system_browser,
+    machine: configure.Machine | None = None,
 ) -> int:
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["setup"]:
+
+        def sign_in(helper_args: list[str]) -> int:
+            return main(
+                helper_args,
+                opener=opener,
+                app_factory=app_factory,
+                oidc_store=oidc_store,
+                sleep=sleep,
+                stdout=io.StringIO(),  # the token stays in this process
+                stderr=stderr,
+                find_browser=find_browser,
+            )
+
+        return setup_main(argv[1:], sign_in, machine or configure.Machine.current(), stdout, stderr)
     args = _parser().parse_args(argv)
     browser = None if args.device_code else find_browser()
     try:
@@ -424,6 +445,94 @@ def main(
 
     expires_on = int(time.time()) + int(result.get("expires_in") or 0)
     return _print(result["access_token"], expires_on, args.format, stdout)
+
+
+def _setup_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aidome-token setup",
+        description=(
+            "Sign in once, then set up Codex, OpenCode 2.x, Goose and Hermes to use the "
+            "AIdome AI Gateway. Each tool then runs aidome-token itself and renews the "
+            "token on its own. Changed files are copied to <file>.aidome-backup-<time> first."
+        ),
+    )
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("AIDOME_SERVER"),
+        help="Your AIdome server, e.g. https://<your-aidome-server> (or set AIDOME_SERVER).",
+    )
+    parser.add_argument(
+        "--model", required=True, help="A model ID your AIdome administrator enabled."
+    )
+    parser.add_argument("--issuer", help="Google Workspace, Okta or Keycloak: the issuer.")
+    parser.add_argument("--client-id", help="Google Workspace, Okta or Keycloak: the client ID.")
+    parser.add_argument("--scopes", help="Scopes to request, if your administrator gives you any.")
+    parser.add_argument(
+        "--tool",
+        action="append",
+        choices=configure.TOOLS,
+        help="Set up only this tool (repeat for several). Default: every one installed.",
+    )
+    parser.add_argument(
+        "--no-sign-in",
+        action="store_true",
+        help="Write the settings without signing in first (for scripts that run before "
+        "the user signs in, such as MDM).",
+    )
+    return parser
+
+
+def setup_main(
+    argv: list[str],
+    sign_in: Callable[[list[str]], int],
+    machine: configure.Machine,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    parser = _setup_parser()
+    args = parser.parse_args(argv)
+    if not args.server:
+        parser.error("--server is required (or set AIDOME_SERVER).")
+    try:
+        base = _server_base(args.server)
+    except SignInError as exc:
+        print(f"aidome-token: {exc}", file=stderr)
+        return 1
+    if args.scopes and not args.issuer:
+        parser.error("--scopes goes with --issuer and --client-id.")
+    helper = ["--server", base]
+    for flag, value in (
+        ("--issuer", args.issuer),
+        ("--client-id", args.client_id),
+        ("--scopes", args.scopes),
+    ):
+        if value:
+            helper += [flag, value]
+    helper += ["--format", "raw"]
+
+    if not args.no_sign_in:
+        # The tools give the helper a few seconds at most, so sign in now, while
+        # the user is here to open the browser or enter a code.
+        print("aidome-token: signing in before setting up your tools.", file=stderr)
+        if sign_in(helper) != 0:
+            print("aidome-token: sign-in failed, so no tool was changed.", file=stderr)
+            return 1
+
+    results = configure.configure(machine, base, args.model, helper, args.tool)
+    marks = {"done": "ok", "skipped": "--", "failed": "!!"}
+    for r in results:
+        print(f"  {marks[r.status]} {r.tool:9} {r.detail}", file=stdout)
+    if args.issuer and "accounts.google.com" in args.issuer:
+        if not machine.environ.get(oidc.CLIENT_SECRET_ENV):
+            print(
+                f"aidome-token: set {oidc.CLIENT_SECRET_ENV} in your profile; Google needs it "
+                "to renew the token.",
+                file=stderr,
+            )
+    if not any(r.status == "done" for r in results):
+        print("aidome-token: no tool was set up.", file=stderr)
+        return 1
+    return 1 if any(r.status == "failed" for r in results) else 0
 
 
 def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:

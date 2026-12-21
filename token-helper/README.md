@@ -38,6 +38,40 @@ caches tokens; this helper does both, so it ships on its own.
 
 ## Use it with a coding tool
 
+### Set up every tool in one step
+
+`aidome-token setup` signs you in once, then sets up each of these tools it
+finds on your machine to run the helper itself, so the token renews on its own:
+**Codex**, **OpenCode 2.x**, **Goose** and **Hermes**.
+
+```sh
+aidome-token setup --server https://<your-aidome-server> --model <model-id>
+```
+
+For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
+<client-id>` (and `--scopes` if your admin gives you scopes). Replace
+`<model-id>` with a model your AIdome admin enabled.
+
+| Tool | File it writes | What it keeps |
+|---|---|---|
+| Codex | `$CODEX_HOME/config.toml`, else `~/.codex/config.toml` | Your other settings; AIdome becomes the default `model_provider` |
+| OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider |
+| Goose | `custom_providers/aidome.json` in `~/.config/goose`, `%APPDATA%\Block\goose\config` on Windows, or `$GOOSE_PATH_ROOT/config` | Its own file |
+| Hermes | `config.yaml` in `$HERMES_HOME`, else `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows | Your other settings and providers; adds or replaces `aidome` |
+
+- Each changed file is first copied next to itself as
+  `<file>.aidome-backup-<time>`.
+- If sign-in fails, nothing is changed. A file it cannot edit safely (an
+  `opencode.jsonc` with comments, a Hermes `providers` block on one line or
+  not indented by two spaces, or an unreadable `config.toml`) is left as it
+  was and reported with `!!`; add the settings below to it by hand.
+- `--tool codex` (repeatable) sets up only the tools you name.
+  `--no-sign-in` writes the settings without signing in, for a script that
+  runs before the user does, such as an MDM login script.
+- The settings carry the `aidome-token` command, never a token.
+
+### One tool at a time
+
 **OpenCode** finds the helper by itself:
 
 ```sh
@@ -81,7 +115,8 @@ long-running service, is better served by a personal access token.
 
 ### Tools that run the helper for you
 
-These tools run `aidome-token` in the background and give it only a few seconds
+[`aidome-token setup`](#set-up-every-tool-in-one-step) writes the settings
+below for you. These tools run `aidome-token` in the background and give it only a few seconds
 to answer, too short to sign in. **Run it once in a terminal first** so a
 sign-in is cached:
 
@@ -220,6 +255,15 @@ server lists.
 | `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
 | `--device-code` | Sign in with a code entered in a browser on any device, instead of opening one here. The default where no browser can be opened: over SSH, or on Linux without a display. |
 | `--logout` | Forget the cached sign-in for that issuer and client. |
+
+`aidome-token setup` takes `--server`, `--issuer`, `--client-id` and `--scopes`
+as above, plus:
+
+| Option | Meaning |
+|---|---|
+| `--model ID` | Required. The model each tool uses by default. |
+| `--tool NAME` | `codex`, `opencode`, `goose` or `hermes`; repeat for several. Default: every one installed. |
+| `--no-sign-in` | Write the settings without signing in first. |
 
 Google sign-in also needs the client secret of the Google OAuth client, which
 the server never publishes. Your AIdome admin gives it to you; set it in

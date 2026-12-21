@@ -1,0 +1,479 @@
+import io
+import json
+import tomllib
+import urllib.error
+
+import pytest
+
+from aidome_token import cli, configure
+
+SERVER = "https://aidome.example.com"
+RAW = ["--server", SERVER, "--format", "raw"]
+
+
+def machine(tmp_path, *, env=None, windows=False, installed=configure.TOOLS, opencode="2.6.6"):
+    return configure.Machine(
+        home=tmp_path / "home",
+        environ=env or {},
+        windows=windows,
+        which=lambda name: f"/bin/{name}" if name in installed else None,
+        stamp="20261221-120000",
+        run=lambda cmd: f"{opencode}\n",
+    )
+
+
+def backups(path):
+    return sorted(p.name for p in path.parent.glob(path.name + ".aidome-backup-*"))
+
+
+# --- Codex -----------------------------------------------------------------------
+
+
+def test_codex_new_file(tmp_path):
+    path = configure.codex(machine(tmp_path), SERVER, "m1", RAW)
+    assert path == tmp_path / "home" / ".codex" / "config.toml"
+    doc = tomllib.loads(path.read_text())
+    assert doc["model_provider"] == "aidome"
+    assert doc["model"] == "m1"
+    provider = doc["model_providers"]["aidome"]
+    assert provider["base_url"] == "https://aidome.example.com/v1"
+    assert provider["wire_api"] == "responses"
+    assert provider["auth"] == {"command": "aidome-token", "args": RAW}
+    assert backups(path) == []
+
+
+def test_codex_keeps_other_settings_and_replaces_its_own(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    old = (
+        'model = "gpt-old"\nmodel_provider = "openai"\napproval_policy = "never"\n\n'
+        '[mcp_servers.docs]\ncommand = "docs-mcp"\n\n'
+        '[model_providers."aidome"]\nname = "stale"\nbase_url = "https://old.example.com/v1"\n\n'
+        '[model_providers.aidome.auth]\ncommand = "old"\n\n'
+        '[model_providers.other]\nname = "Other"\n'
+    )
+    path.write_text(old)
+    configure.codex(m, SERVER, "m2", RAW)
+    doc = tomllib.loads(path.read_text())
+    assert (doc["model_provider"], doc["model"]) == ("aidome", "m2")
+    assert doc["approval_policy"] == "never"
+    assert doc["mcp_servers"]["docs"]["command"] == "docs-mcp"
+    assert doc["model_providers"]["other"]["name"] == "Other"
+    assert doc["model_providers"]["aidome"]["name"] == "AIdome"
+    assert doc["model_providers"]["aidome"]["auth"]["args"] == RAW
+    assert (path.parent / backups(path)[0]).read_text() == old
+
+
+def test_codex_twice_gives_the_same_file(tmp_path):
+    m = machine(tmp_path)
+    first = configure.codex(m, SERVER, "m1", RAW).read_text()
+    assert configure.codex(m, SERVER, "m1", RAW).read_text() == first
+
+
+def test_codex_home_env(tmp_path):
+    home = tmp_path / "codex-home"
+    path = configure.codex(machine(tmp_path, env={"CODEX_HOME": str(home)}), SERVER, "m", RAW)
+    assert path == home / "config.toml"
+
+
+def test_codex_refuses_a_file_it_cannot_parse(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text("[broken\n")
+    with pytest.raises(configure.SetupError, match="TOML"):
+        configure.codex(m, SERVER, "m", RAW)
+    assert path.read_text() == "[broken\n"
+    assert backups(path) == []
+
+
+# --- OpenCode ----------------------------------------------------------------------
+
+
+def test_opencode_merges_into_the_global_config(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"theme": "x", "providers": {"other": {"name": "O"}}}))
+    assert configure.opencode(m, SERVER, "m", RAW) == path
+    doc = json.loads(path.read_text())
+    assert doc["theme"] == "x"
+    assert doc["providers"]["other"] == {"name": "O"}
+    assert doc["identities"]["aidome"] == {
+        "type": "command",
+        "name": "AIdome",
+        "command": ["aidome-token", *RAW],
+    }
+    provider = doc["providers"]["aidome"]
+    assert provider["identity"] == "aidome"
+    assert provider["settings"] == {"baseURL": "https://aidome.example.com/v1"}
+    assert provider["package"] == "@opencode/ai/providers/openai-compatible"
+
+
+def test_opencode_uses_an_existing_jsonc_and_xdg(tmp_path):
+    xdg = tmp_path / "xdg"
+    path = xdg / "opencode" / "opencode.jsonc"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    m = machine(tmp_path, env={"XDG_CONFIG_HOME": str(xdg)})
+    assert configure.opencode(m, SERVER, "m", RAW) == path
+
+
+def test_opencode_refuses_a_file_with_comments(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".config" / "opencode" / "opencode.jsonc"
+    path.parent.mkdir(parents=True)
+    path.write_text('{ // mine\n "theme": "x" }')
+    with pytest.raises(configure.SetupError, match="by hand"):
+        configure.opencode(m, SERVER, "m", RAW)
+    assert path.read_text() == '{ // mine\n "theme": "x" }'
+
+
+@pytest.mark.parametrize("version", ["1.4.0", "", "opencode"])
+def test_opencode_1x_is_refused(tmp_path, version):
+    m = machine(tmp_path, opencode=version)
+    with pytest.raises(configure.SetupError, match="1.x"):
+        configure.opencode(m, SERVER, "m", RAW)
+    assert not (m.home / ".config").exists()
+
+
+# --- Goose -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("env", "windows", "expected"),
+    [
+        ({}, False, "home/.config/goose/custom_providers/aidome.json"),
+        ({"XDG_CONFIG_HOME": "{t}/xdg"}, False, "xdg/goose/custom_providers/aidome.json"),
+        (
+            {"APPDATA": "{t}/roaming"},
+            True,
+            "roaming/Block/goose/config/custom_providers/aidome.json",
+        ),
+        ({}, True, "home/AppData/Roaming/Block/goose/config/custom_providers/aidome.json"),
+        ({"GOOSE_PATH_ROOT": "{t}/root"}, True, "root/config/custom_providers/aidome.json"),
+        ({"GOOSE_PATH_ROOT": "relative"}, False, "home/.config/goose/custom_providers/aidome.json"),
+    ],
+)
+def test_goose_paths(tmp_path, env, windows, expected):
+    env = {k: v.format(t=tmp_path) for k, v in env.items()}
+    path = configure.goose(machine(tmp_path, env=env, windows=windows), SERVER, "m", RAW)
+    assert path == tmp_path / expected
+
+
+def test_goose_provider(tmp_path):
+    doc = json.loads(configure.goose(machine(tmp_path), SERVER, "m1", RAW).read_text())
+    assert doc["base_url"] == "https://aidome.example.com/v1/chat/completions"
+    assert doc["models"] == [{"name": "m1", "context_limit": 128000}]
+    assert doc["auth"] == {"command": "aidome-token", "args": RAW, "refresh_interval": 300}
+
+
+# --- Hermes ------------------------------------------------------------------------
+
+
+def hermes_doc(text):
+    """The few YAML shapes Hermes files use here, read without a YAML library."""
+    providers, current = {}, None
+    in_block = False
+    for line in text.splitlines():
+        if line.startswith("providers:"):
+            in_block = True
+            continue
+        if in_block and line.startswith("  ") and not line.startswith("   "):
+            current = line.strip().rstrip(":")
+            providers[current] = {}
+        elif in_block and line.startswith("    "):
+            key, value = line.strip().split(": ", 1)
+            providers[current][key] = json.loads(value) if value.startswith('"') else value
+        elif line.strip():
+            in_block = False
+    return providers
+
+
+def test_hermes_new_file(tmp_path):
+    path = configure.hermes(machine(tmp_path), SERVER, "m1", RAW)
+    assert path == tmp_path / "home" / ".hermes" / "config.yaml"
+    assert hermes_doc(path.read_text())["aidome"] == {
+        "base_url": "https://aidome.example.com/v1",
+        "api_mode": "chat_completions",
+        "model": "m1",
+        "key_cmd": "aidome-token --server https://aidome.example.com --format json",
+    }
+
+
+def test_hermes_adds_to_existing_providers_and_keeps_the_rest(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".hermes" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        'theme: dark\nproviders:\n  other:\n    base_url: "https://x.example.com"\n\n'
+        "mcp_servers:\n  docs:\n    command: docs\n"
+    )
+    configure.hermes(m, SERVER, "m1", RAW)
+    text = path.read_text()
+    assert text.startswith("theme: dark\nproviders:\n  aidome:\n")
+    assert '  other:\n    base_url: "https://x.example.com"\n' in text
+    assert text.endswith("mcp_servers:\n  docs:\n    command: docs\n")
+    assert set(hermes_doc(text)) == {"aidome", "other"}
+
+
+def test_hermes_rerun_replaces_its_own_entry(tmp_path):
+    m = machine(tmp_path)
+    configure.hermes(m, SERVER, "m1", RAW)
+    path = configure.hermes(m, SERVER, "m2", RAW)
+    text = path.read_text()
+    assert text.count("  aidome:") == 1
+    assert hermes_doc(text)["aidome"]["model"] == "m2"
+
+
+def test_hermes_empty_flow_mapping(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".hermes" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("providers: {}\n")
+    configure.hermes(m, SERVER, "m", RAW)
+    assert set(hermes_doc(path.read_text())) == {"aidome"}
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        "providers: {other: {base_url: x}}\n",
+        "providers:\n    other:\n        base_url: x\n",
+    ],
+)
+def test_hermes_refuses_shapes_it_cannot_edit(tmp_path, old):
+    m = machine(tmp_path)
+    path = m.home / ".hermes" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(old)
+    with pytest.raises(configure.SetupError, match="by hand"):
+        configure.hermes(m, SERVER, "m", RAW)
+    assert path.read_text() == old
+
+
+@pytest.mark.parametrize(
+    ("env", "windows", "expected"),
+    [
+        ({"HERMES_HOME": "{t}/hh"}, False, "hh/config.yaml"),
+        ({"LOCALAPPDATA": "{t}/local"}, True, "local/hermes/config.yaml"),
+        ({}, True, "home/AppData/Local/hermes/config.yaml"),
+    ],
+)
+def test_hermes_paths(tmp_path, env, windows, expected):
+    env = {k: v.format(t=tmp_path) for k, v in env.items()}
+    path = configure.hermes(machine(tmp_path, env=env, windows=windows), SERVER, "m", RAW)
+    assert path == tmp_path / expected
+
+
+# --- configure() and backups ---------------------------------------------------------
+
+
+def test_backups_never_overwrite_each_other(tmp_path):
+    m = machine(tmp_path)
+    path = configure.goose(m, SERVER, "m1", RAW)
+    configure.goose(m, SERVER, "m2", RAW)
+    configure.goose(m, SERVER, "m3", RAW)
+    names = backups(path)
+    assert names == [
+        "aidome.json.aidome-backup-20261221-120000",
+        "aidome.json.aidome-backup-20261221-120000-1",
+    ]
+    assert '"m1"' in (path.parent / names[0]).read_text()
+    assert '"m2"' in (path.parent / names[1]).read_text()
+
+
+def test_configure_only_installed_tools(tmp_path):
+    results = configure.configure(machine(tmp_path, installed={"codex"}), SERVER, "m", RAW)
+    assert [(r.tool, r.status) for r in results] == [
+        ("codex", "done"),
+        ("opencode", "skipped"),
+        ("goose", "skipped"),
+        ("hermes", "skipped"),
+    ]
+
+
+def test_configure_named_tool_even_if_not_found(tmp_path):
+    results = configure.configure(machine(tmp_path, installed=()), SERVER, "m", RAW, ["goose"])
+    assert [(r.tool, r.status) for r in results] == [("goose", "done")]
+
+
+def test_configure_reports_a_failure_and_carries_on(tmp_path):
+    results = configure.configure(machine(tmp_path, opencode="1.0.0"), SERVER, "m", RAW)
+    assert [r.status for r in results] == ["done", "failed", "done", "done"]
+
+
+# --- aidome-token setup --------------------------------------------------------------
+
+
+def run_setup(tmp_path, argv, sign_in_code=0, **kw):
+    calls = []
+
+    def sign_in(args):
+        calls.append(args)
+        return sign_in_code
+
+    out, err = io.StringIO(), io.StringIO()
+    m = kw.pop("m", None) or machine(tmp_path, **kw)
+    code = cli.setup_main(argv, sign_in, m, out, err)
+    return code, calls, out.getvalue(), err.getvalue(), m
+
+
+def test_setup_signs_in_first_then_writes_every_tool(tmp_path):
+    code, calls, out, _, m = run_setup(tmp_path, ["--server", SERVER + "/", "--model", "m"])
+    assert code == 0
+    assert calls == [RAW]
+    assert out.count(" ok ") == 4
+    assert (m.home / ".codex" / "config.toml").exists()
+
+
+def test_setup_passes_issuer_client_id_and_scopes(tmp_path):
+    argv = [
+        "--server",
+        SERVER,
+        "--model",
+        "m",
+        "--issuer",
+        "https://example.okta.com/oauth2/default",
+        "--client-id",
+        "abc",
+        "--scopes",
+        "openid offline_access aidome",
+    ]
+    code, calls, _, _, m = run_setup(tmp_path, argv)
+    expected = [
+        "--server",
+        SERVER,
+        "--issuer",
+        "https://example.okta.com/oauth2/default",
+        "--client-id",
+        "abc",
+        "--scopes",
+        "openid offline_access aidome",
+        "--format",
+        "raw",
+    ]
+    assert code == 0
+    assert calls == [expected]
+    goose = json.loads((m.home / ".config/goose/custom_providers/aidome.json").read_text())
+    assert goose["auth"]["args"] == expected
+
+
+def test_setup_writes_nothing_when_sign_in_fails(tmp_path):
+    code, _, out, err, m = run_setup(tmp_path, ["--server", SERVER, "--model", "m"], sign_in_code=1)
+    assert code == 1
+    assert "no tool was changed" in err
+    assert out == ""
+    assert not m.home.exists()
+
+
+def test_setup_no_sign_in(tmp_path):
+    code, calls, _, _, _ = run_setup(tmp_path, ["--server", SERVER, "--model", "m", "--no-sign-in"])
+    assert (code, calls) == (0, [])
+
+
+def test_setup_tool_filter(tmp_path):
+    argv = ["--server", SERVER, "--model", "m", "--tool", "goose", "--tool", "hermes"]
+    _, _, out, _, m = run_setup(tmp_path, argv)
+    assert "codex" not in out
+    assert not (m.home / ".codex").exists()
+    assert (m.home / ".hermes" / "config.yaml").exists()
+
+
+def test_setup_fails_when_nothing_is_installed(tmp_path):
+    code, _, _, err, _ = run_setup(tmp_path, ["--server", SERVER, "--model", "m"], installed=())
+    assert code == 1
+    assert "no tool was set up" in err
+
+
+def test_setup_exit_code_when_one_tool_fails(tmp_path):
+    code, _, out, _, _ = run_setup(tmp_path, ["--server", SERVER, "--model", "m"], opencode="1.2.0")
+    assert code == 1
+    assert "!! opencode" in out
+
+
+def test_setup_google_without_secret_warns(tmp_path):
+    argv = [
+        "--server",
+        SERVER,
+        "--model",
+        "m",
+        "--issuer",
+        "https://accounts.google.com",
+        "--client-id",
+        "abc.apps.googleusercontent.com",
+    ]
+    _, _, _, err, _ = run_setup(tmp_path, argv)
+    assert "AIDOME_TOKEN_CLIENT_SECRET" in err
+    _, _, _, err, _ = run_setup(tmp_path, argv, env={"AIDOME_TOKEN_CLIENT_SECRET": "s"})
+    assert "AIDOME_TOKEN_CLIENT_SECRET" not in err
+
+
+def test_setup_refuses_plain_http(tmp_path):
+    code, calls, _, err, _ = run_setup(
+        tmp_path, ["--server", "http://aidome.example.com", "--model", "m"]
+    )
+    assert (code, calls) == (1, [])
+    assert "https" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--model", "m"],
+        ["--server", SERVER],
+        ["--server", SERVER, "--model", "m", "--scopes", "openid"],
+        ["--server", SERVER, "--model", "m", "--tool", "cline"],
+    ],
+)
+def test_setup_usage_errors(tmp_path, argv):
+    with pytest.raises(SystemExit) as exc:
+        run_setup(tmp_path, argv)
+    assert exc.value.code == 2
+
+
+def test_main_dispatches_setup_and_keeps_the_token_off_stdout(tmp_path):
+    """Through main(): sign-in fails at discovery, so nothing is written or printed."""
+
+    def opener(request, timeout):
+        raise urllib.error.URLError("no route")
+
+    out, err = io.StringIO(), io.StringIO()
+    m = machine(tmp_path)
+    code = cli.main(
+        ["setup", "--server", SERVER, "--model", "m"],
+        opener=opener,
+        stdout=out,
+        stderr=err,
+        machine=m,
+        find_browser=lambda: None,
+    )
+    assert code == 1
+    assert out.getvalue() == ""
+    assert "no tool was changed" in err.getvalue()
+    assert not m.home.exists()
+
+
+def test_main_setup_signs_in_without_printing_or_writing_the_token(tmp_path):
+    """A real (faked) Entra sign-in through main(): the token never reaches stdout or a file."""
+    from test_cli import FakeApp, Opener, discovery, target
+
+    out, err = io.StringIO(), io.StringIO()
+    m = machine(tmp_path)
+    code = cli.main(
+        ["setup", "--server", SERVER, "--model", "m"],
+        opener=Opener(discovery(target())),
+        app_factory=lambda client_id, authority: FakeApp(client_id, authority=authority),
+        stdout=out,
+        stderr=err,
+        machine=m,
+        find_browser=lambda: None,
+    )
+    assert code == 0
+    assert "enter ABCD" in err.getvalue()  # the device-code prompt reached the user
+    assert "eyJ" not in out.getvalue()
+    assert out.getvalue().count(" ok ") == 4
+    written = [p for p in m.home.rglob("*") if p.is_file()]
+    assert len(written) == 4
+    assert not any("eyJ" in p.read_text() for p in written)
