@@ -107,3 +107,11 @@ profiles:
     fixture_status: FIXTURE_TESTED
     live_status: BLOCKED
     notes: gateway_auth.entra is in review in Core (AIdome-co/aidome-core#3990), not on the pinned Core main. Fixture client-discovery-entra.json; separate aidome-token package (ADR-003).
+  - operation: client_discovery.oauth_client_sign_in_target
+    language: aidome-token
+    method: GET
+    path: /api/client/v1/gateway-oauth.json
+    source_status: BLOCKED
+    fixture_status: FIXTURE_TESTED
+    live_status: BLOCKED
+    notes: gateway_auth.oauth_client and gateway-oauth.json are in review in Core (AIdome-co/aidome-core#4056), not on the pinned Core main. Fixtures client-discovery-oauth-client.json and gateway-oauth.json (client ID as suggested in that review).

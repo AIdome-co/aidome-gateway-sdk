@@ -281,6 +281,12 @@ the server never publishes. Your AIdome admin gives it to you; set it in
   `gateway_auth.entra` for Entra ID, `gateway_auth.oidc` for the others
   (`provider`, `issuer`, `client_id`, optional `scopes`), or from `--issuer`,
   `--client-id` and `--scopes` for an issuer the server does not list.
+- `gateway_auth.oauth_client`, when the server publishes one, links the shared
+  public client it registers for coding tools (`issuer`, `client_id`,
+  `scopes`, `redirect_uri`). It is read only from the server's own origin, and
+  used only as a public client with PKCE (S256), the authorization code flow
+  and a `http://127.0.0.1:<port>/callback` redirect; browser sign-in then
+  listens on that port. An Entra ID client there is left to `gateway_auth.entra`.
 - Entra ID: it signs in only at a Microsoft Entra sign-in host, with a tenant
   ID (never `common` or `organizations`).
 - Google: only at `https://accounts.google.com`. Okta: only at a custom
@@ -363,6 +369,11 @@ The app registration the helper signs in as needs:
   issuer expects.
 - To request more scopes than `openid`, list them in the discovery entry's
   `scopes`.
+- If the server publishes a shared client for coding tools
+  (`gateway_auth.oauth_client`), `aidome-token` signs in as that client on the
+  callback port it names, so you do not need a client of your own. That client
+  has no device-code sign-in, so where no browser can be opened, use a client
+  of your own as above.
 
 ## Use it from the Python SDK
 

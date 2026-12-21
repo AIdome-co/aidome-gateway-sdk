@@ -18,6 +18,10 @@ When the server does not list an issuer, ``--issuer`` with ``--client-id``
 can hand out the whole command, for example through MDM. The gateway still
 accepts only tokens from issuers it trusts.
 
+When the discovery document links an ``oauth_client`` profile (the shared
+public client the server registers for coding tools), that client is offered
+too, with the callback port the profile names.
+
 ``aidome-token setup`` signs in once and then writes the Codex, OpenCode 2.x,
 Goose and Hermes settings that run this command (see ``configure``).
 """
@@ -55,6 +59,8 @@ ENTRA_LOGIN_HOSTS = frozenset(
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _OKTA_DOMAINS = (".okta.com", ".oktapreview.com", ".okta-emea.com")
+# The loopback redirect a shared public client registers (RFC 8252, section 7.3).
+_LOOPBACK_CALLBACK = re.compile(r"^http://127\.0\.0\.1:(\d{4,5})/callback$")
 
 
 class SignInError(Exception):
@@ -90,6 +96,95 @@ def fetch_discovery(base: str, opener: Callable[..., Any]) -> dict[str, Any]:
     if not isinstance(doc, dict):
         raise SignInError(f"{base}{DISCOVERY_PATH} is not a JSON discovery document.")
     return doc
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlparse(url)
+    return parsed.scheme, (parsed.hostname or "").lower(), parsed.port
+
+
+def oauth_client_target(profile: Any) -> dict[str, Any] | None:
+    """A sign-in target from the server's shared public client, or None.
+
+    Only a public client with PKCE (S256), the authorization code flow, an
+    https issuer and a ``127.0.0.1`` callback is used. An Entra ID issuer is
+    left to the ``entra`` list, which signs in through MSAL.
+    """
+    if not isinstance(profile, dict):
+        return None
+    issuer = str(profile.get("issuer") or "").strip().rstrip("/")
+    client_id = profile.get("client_id")
+    scopes = profile.get("scopes")
+    callback = _LOOPBACK_CALLBACK.match(str(profile.get("redirect_uri") or ""))
+    if (
+        urlparse(issuer).scheme != "https"
+        or not isinstance(client_id, str)
+        or not client_id.strip()
+        or not isinstance(scopes, list)
+        or not all(isinstance(scope, str) and scope for scope in scopes)
+        or not callback
+        or not 1024 <= int(callback[1]) <= 65535
+        or profile.get("response_type") != "code"
+        or profile.get("code_challenge_method") != "S256"
+        or profile.get("token_endpoint_auth_method") != "none"
+    ):
+        return None
+    provider = provider_for(issuer)
+    if provider == "entra":
+        return None
+    return {
+        "provider": provider,
+        "issuer": issuer,
+        "client_id": client_id.strip(),
+        "scopes": scopes,
+        "redirect_port": int(callback[1]),
+    }
+
+
+def with_oauth_client(
+    base: str, doc: dict[str, Any], opener: Callable[..., Any], stderr: TextIO
+) -> dict[str, Any]:
+    """``doc`` with the shared public client it links added to ``gateway_auth.oidc``.
+
+    The profile is read only from the server's own origin. A missing or
+    unusable profile leaves ``doc`` as it is, so the other targets still work.
+    """
+    auth = doc.get("gateway_auth")
+    if not isinstance(auth, dict):
+        return doc
+    link = auth.get("oauth_client")
+    if not isinstance(link, str) or not link:
+        return doc
+    if _origin(link) != _origin(base):
+        print(
+            f"aidome-token: ignoring the sign-in client at {link}: it is not on {base}.",
+            file=stderr,
+        )
+        return doc
+    request = urllib.request.Request(link, headers={"Accept": "application/json"})
+    try:
+        with opener(request, timeout=15) as response:
+            profile = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:  # 404: the server has no approved client right now
+            print(f"aidome-token: {link} answered HTTP {exc.code}.", file=stderr)
+        return doc
+    except (urllib.error.URLError, OSError, ValueError):
+        print(f"aidome-token: could not read the sign-in client at {link}.", file=stderr)
+        return doc
+    target = oauth_client_target(profile)
+    if target is None:
+        if isinstance(profile, dict) and provider_for(str(profile.get("issuer") or "")) != "entra":
+            print(f"aidome-token: ignoring the sign-in client at {link}.", file=stderr)
+        return doc
+    listed = [e for e in auth.get("oidc") or [] if isinstance(e, dict)]
+    same = (target["issuer"], target["client_id"])
+    if any(
+        (str(e.get("issuer") or "").rstrip("/"), str(e.get("client_id") or "")) == same
+        for e in listed
+    ):
+        return doc
+    return {**doc, "gateway_auth": {**auth, "oidc": [*listed, target]}}
 
 
 def _describe(entry: dict[str, Any]) -> str:
@@ -415,6 +510,7 @@ def main(
             raise SignInError("--server is required (or set AIDOME_SERVER).")
         base = _server_base(args.server)
         doc = fetch_discovery(base, opener or urllib.request.urlopen)
+        doc = with_oauth_client(base, doc, opener or urllib.request.urlopen, stderr)
         target = select_target(base, doc, args.issuer, args.client_id, parse_scopes(args.scopes))
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:

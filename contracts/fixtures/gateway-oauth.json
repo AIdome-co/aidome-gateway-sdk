@@ -1,0 +1,11 @@
+{
+  "resource": "https://gateway.example.test",
+  "resource_metadata": "https://gateway.example.test/.well-known/oauth-protected-resource",
+  "issuer": "https://sso.example.test/realms/corp",
+  "client_id": "aidome-coding-tools",
+  "redirect_uri": "http://127.0.0.1:51121/callback",
+  "scopes": ["openid"],
+  "response_type": "code",
+  "code_challenge_method": "S256",
+  "token_endpoint_auth_method": "none"
+}
