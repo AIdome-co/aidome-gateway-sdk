@@ -1,6 +1,6 @@
 """``aidome-token setup``: point the installed coding tools at the AI Gateway.
 
-Writes Codex, OpenCode 2.x, Goose and Hermes settings so that each tool runs
+Writes Codex, OpenCode 2.x, Goose, Hermes and Claude Code settings so that each tool runs
 ``aidome-token`` itself and renews the token on its own. Each file is the
 tool's own per-user file, in the place the tool reads it; settings the user
 already has are kept, and the old file is copied next to it first.
@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TOOLS = ("codex", "opencode", "goose", "hermes")
+TOOLS = ("codex", "opencode", "goose", "hermes", "claude")
 HELPER = "aidome-token"
 
 
@@ -236,11 +237,38 @@ def _without_entry(body: list[str], name: str) -> list[str]:
     return out
 
 
+# --- Claude Code -------------------------------------------------------------------
+# $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json (%USERPROFILE% on
+# Windows). Claude Code runs apiKeyHelper through the system shell (cmd on Windows),
+# sends its output as Authorization: Bearer and x-api-key, and reruns it every five
+# minutes, on a 401 or 403, and when the cached JWT has expired.
+
+
+def claude(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+    path = (machine.env_path("CLAUDE_CONFIG_DIR") or machine.home / ".claude") / "settings.json"
+    try:
+        doc = json.loads(_read(path) or "{}")
+    except json.JSONDecodeError as exc:
+        raise SetupError(f"{path} is not plain JSON; add apiKeyHelper by hand") from exc
+    if not isinstance(doc, dict):
+        raise SetupError(f"{path} is not a JSON object")
+    env = doc.setdefault("env", {})
+    if not isinstance(env, dict):
+        raise SetupError(f"{path} has an env that is not a JSON object")
+    argv = [HELPER, *args]
+    doc["apiKeyHelper"] = subprocess.list2cmdline(argv) if machine.windows else shlex.join(argv)
+    env["ANTHROPIC_BASE_URL"] = server
+    doc["model"] = model
+    _write(machine, path, json.dumps(doc, indent=2) + "\n")
+    return path
+
+
 WRITERS: dict[str, Callable[[Machine, str, str, list[str]], Path]] = {
     "codex": codex,
     "opencode": opencode,
     "goose": goose,
     "hermes": hermes,
+    "claude": claude,
 }
 
 

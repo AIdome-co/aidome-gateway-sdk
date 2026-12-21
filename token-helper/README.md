@@ -47,7 +47,7 @@ caches tokens; this helper does both, so it ships on its own.
 
 `aidome-token setup` signs you in once, then sets up each of these tools it
 finds on your machine to run the helper itself, so the token renews on its own:
-**Codex**, **OpenCode 2.x**, **Goose** and **Hermes**.
+**Codex**, **OpenCode 2.x**, **Goose**, **Hermes** and **Claude Code**.
 
 ```sh
 aidome-token setup --server https://<your-aidome-server> --model <model-id>
@@ -63,11 +63,12 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
 | OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider |
 | Goose | `custom_providers/aidome.json` in `~/.config/goose`, `%APPDATA%\Block\goose\config` on Windows, or `$GOOSE_PATH_ROOT/config` | Its own file |
 | Hermes | `config.yaml` in `$HERMES_HOME`, else `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows | Your other settings and providers; adds or replaces `aidome` |
+| Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` (`%USERPROFILE%\.claude` on Windows) | Your other settings; sets `apiKeyHelper`, `env.ANTHROPIC_BASE_URL` and `model` |
 
 - Each changed file is first copied next to itself as
   `<file>.aidome-backup-<time>`.
 - If sign-in fails, nothing is changed. A file it cannot edit safely (an
-  `opencode.jsonc` with comments, a Hermes `providers` block on one line or
+  `opencode.jsonc` or Claude Code `settings.json` with comments, a Hermes `providers` block on one line or
   not indented by two spaces, or an unreadable `config.toml`) is left as it
   was and reported with `!!`; add the settings below to it by hand.
 - `--tool codex` (repeatable) sets up only the tools you name.
@@ -83,7 +84,7 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
 opencode auth login https://<your-aidome-server>
 ```
 
-**Codex, Goose and Hermes** run the helper themselves and renew the token on
+**Codex, Goose, Hermes and Claude Code** run the helper themselves and renew the token on
 their own; see [Tools that run the helper for you](#tools-that-run-the-helper-for-you).
 
 **Any tool that reads an OpenAI base URL and API key**:
@@ -111,7 +112,7 @@ So whether you have to do anything depends on how the tool gets its key:
 | How the tool gets its key | Renewal | What you do |
 |---|---|---|
 | Runs a command for each request, such as the AIdome SDKs' `token_provider` (below) | ✅ Automatic | Nothing, until your session ends |
-| Runs a command on a timer and after a rejected key, such as Codex, Goose and Hermes ([set up below](#tools-that-run-the-helper-for-you)) | ✅ Automatic | Nothing, until your session ends |
+| Runs a command on a timer and after a rejected key, such as Codex, Goose, Hermes and Claude Code ([set up below](#tools-that-run-the-helper-for-you)) | ✅ Automatic | Nothing, until your session ends |
 | Runs the command once at sign-in and saves the result, such as OpenCode's `opencode auth login` | Manual | Run `opencode auth login https://<your-aidome-server>` again when OpenCode reports an expired key. It finishes without a browser while your session lasts. |
 | Reads an environment variable you set, such as `OPENAI_API_KEY` | Manual | Set the variable again with `$(aidome-token …)` and restart the tool. Also silent while your session lasts. |
 
@@ -182,6 +183,22 @@ providers:
     model: <model-id>
     key_cmd: "aidome-token --server https://<your-aidome-server> --format json"
 ```
+
+**Claude Code** (`~/.claude/settings.json`). Claude Code runs `apiKeyHelper`
+through your shell, sends what it prints as both `Authorization: Bearer` and
+`x-api-key`, and runs it again every 5 minutes, after the gateway rejects the
+token, and when the cached token has expired
+([Claude Code docs](https://code.claude.com/docs/en/llm-gateway-connect#rotate-credentials-with-apikeyhelper)).
+The base URL has no `/v1`; Claude Code adds `/v1/messages`.
+
+| Setting | Value |
+|---|---|
+| `apiKeyHelper` | `aidome-token --server https://<your-aidome-server> --format raw` |
+| `env.ANTHROPIC_BASE_URL` | `https://<your-aidome-server>` |
+| `model` | `<model-id>` |
+
+If you are also signed in to claude.ai, Claude Code warns that two credentials
+are set; run `/logout` in Claude Code to use the gateway.
 
 ## When the server does not list your identity provider
 
