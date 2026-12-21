@@ -1,6 +1,6 @@
 # Feature and route boundaries
 
-Source pin: Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6`. A mounted route proves routing source only, not provider/profile or live parity.
+Checked against the AIdome Core main branch of 2026-12-20 (after Core v3.26.0). A mounted route proves routing source only, not provider/profile or live parity.
 
 | Core route group | SDK support | Evidence |
 |---|---|---|

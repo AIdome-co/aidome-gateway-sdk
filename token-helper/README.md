@@ -35,8 +35,8 @@ pipx install ./token-helper
 
 Customers get an offline bundle from AIdome until then: a zip with the wheel, every
 dependency pinned by hash, and installers for macOS, Linux and Windows that their
-IT can push with an MDM. AIdome engineers build it with `make bundle-token-helper`;
-see [Package `aidome-token` for a customer](../docs/token-helper-manual-distribution.md).
+IT can push with an MDM. It is built with `make bundle-token-helper`, and its install
+guide is [`packaging/CUSTOMER-README.md`](packaging/CUSTOMER-README.md).
 
 This is a separate package from `aidome-gateway-sdk`. The SDK never signs in or
 caches tokens; this helper does both, so it ships on its own.

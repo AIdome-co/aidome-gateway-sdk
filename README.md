@@ -2,7 +2,7 @@
 
 First-party Python and Node.js helpers for calling a self-hosted AIdome AI Gateway and its MCP Gateway. The SDK uses the official OpenAI and Anthropic clients for inference and provides a small, allowlisted JSON-RPC helper for MCP. Core remains responsible for authentication, tenant isolation, policy, audit, and upstream routing.
 
-**Version:** `0.2.0-dev` candidate. **Readiness:** local implementation candidate; licensed-instance qualification, IP/security approval, and publication are blocked. The repository is private and this work does not publish packages.
+**Version:** `0.2.0-dev` candidate. **Readiness:** local implementation candidate; licensed-instance qualification, IP/security approval, and publication are blocked. No package is published yet.
 
 ## Python
 
@@ -75,11 +75,11 @@ The client adds typed rerank, FIM, FIM SSE and model-info helpers. MCP remains a
 
 ## Microsoft Entra ID sign-in (`aidome-token`)
 
-[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID, Google Workspace, Okta or Keycloak account and prints a Gateway token for coding tools. The SDK's `aidome_token_provider()` / `aidomeTokenProvider()` runs it for you and caches the token in memory until it nearly expires ([Use it from the SDK](token-helper/README.md#use-it-from-the-sdk)). Each run returns the cached token or renews it silently with the refresh token; a new browser sign-in is needed only when the identity provider ends the session ([When the token expires](token-helper/README.md#when-the-token-expires)). It keeps an encrypted token cache, which the SDK itself never does. Codex, Goose, Hermes and Claude Code can run it themselves and renew the token on their own ([setup](token-helper/README.md#tools-that-run-the-helper-for-you)). Until the server lists a company's identity provider, `--issuer` and `--client-id` name it ([ADR-006](docs/adr/ADR-006-issuer-from-config.md)). See [ADR-003](docs/adr/ADR-003-entra-token-helper.md), [ADR-004](docs/adr/ADR-004-oidc-token-helper.md) and how [other open-source tools](docs/oss-references.md) sign in to a gateway. Until it is on PyPI, customers get it as an offline bundle ([internal packaging guide](docs/token-helper-manual-distribution.md)).
+[`token-helper/`](token-helper/README.md) holds `aidome-token`, a separate command-line package that signs a developer in with their own Microsoft Entra ID, Google Workspace, Okta or Keycloak account and prints a Gateway token for coding tools. The SDK's `aidome_token_provider()` / `aidomeTokenProvider()` runs it for you and caches the token in memory until it nearly expires ([Use it from the SDK](token-helper/README.md#use-it-from-the-sdk)). Each run returns the cached token or renews it silently with the refresh token; a new browser sign-in is needed only when the identity provider ends the session ([When the token expires](token-helper/README.md#when-the-token-expires)). It keeps an encrypted token cache, which the SDK itself never does. Codex, Goose, Hermes and Claude Code can run it themselves and renew the token on their own ([setup](token-helper/README.md#tools-that-run-the-helper-for-you)). Until the server lists a company's identity provider, `--issuer` and `--client-id` name it ([ADR-006](docs/adr/ADR-006-issuer-from-config.md)). See [ADR-003](docs/adr/ADR-003-entra-token-helper.md), [ADR-004](docs/adr/ADR-004-oidc-token-helper.md) and how [other open-source tools](docs/oss-references.md) sign in to a gateway. Until it is on PyPI, AIdome provides it to customers as an offline bundle.
 
 ## Current evidence and boundaries
 
-Source inspection pins this candidate to Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6`. Deterministic fixtures cover local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
+This candidate was checked against the AIdome Core main branch of 2026-12-20 (after Core v3.26.0). Deterministic fixtures cover local wire behavior. No licensed Gateway, customer data, production provider key, or real MCP server was used.
 
 | Capability | State |
 |---|---|
@@ -88,7 +88,7 @@ Source inspection pins this candidate to Core `7d544db37af0330fb2cf2e704f0a858f3
 | Rerank, FIM, model-info and model pricing/capability metadata | `SOURCE_VERIFIED`, `FIXTURE_TESTED`; live profile qualification `BLOCKED` |
 | MCP Streamable HTTP session transport | `PARTIAL`; session lifecycle absent in pinned Core |
 | Files, batches, media, completions, videos | Routes exist; this SDK does not claim feature/provider qualification |
-| Decision and governed vector stores | Not exposed; source/Jira prerequisites remain unqualified |
+| Decision and governed vector stores | Not exposed; prerequisites in Core are not ready |
 | Entra sign-in target in client discovery (`aidome-token`) | Fixture tests; Core change in review; live Entra qualification blocked |
 
 See [compatibility](docs/compatibility.md), [migration notes](docs/migration-0.2.md), [security notes](docs/security.md), [errors](docs/errors.md), and [contributing](CONTRIBUTING.md). This prerelease is not a product entitlement and does not provide an AIdome Gateway.

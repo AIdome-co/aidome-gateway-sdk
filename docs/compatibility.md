@@ -1,6 +1,6 @@
 # Compatibility and qualification
 
-Source pin: AIdome Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6` (`origin/main`, fetched for this candidate). Fixtures are synthetic. No authorized nonproduction Gateway was available, so nothing is `LIVE_QUALIFIED`.
+Checked against the AIdome Core main branch of 2026-12-20 (after Core v3.26.0). Fixtures are synthetic. No authorized nonproduction Gateway was available, so nothing is `LIVE_QUALIFIED`.
 
 | Capability | Source state | Fixture state | Live state | Evidence/limit |
 |---|---|---|---|---|
