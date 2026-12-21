@@ -10,7 +10,7 @@ case "$VERSION" in
   *dev* | *+*)
     if [ "${ALLOW_DEV:-}" != "1" ]; then
       echo "Version $VERSION is a development build. Set a release version in pyproject.toml" >&2
-      echo "first (see docs/token-helper-manual-distribution.md), or set ALLOW_DEV=1 for a test bundle." >&2
+      echo "first, or set ALLOW_DEV=1 for a test bundle." >&2
       exit 1
     fi
     ;;

@@ -1,7 +1,7 @@
 schema_version: 2
 sdk_version: 0.2.0-dev
 source_refs:
-  aidome_core_main: 7d544db37af0330fb2cf2e704f0a858f38a30ae6
+  aidome_core_main: 2026-12-20 (after Core v3.26.0)
 profiles:
   - operation: models.list
     language: python,typescript
@@ -106,7 +106,7 @@ profiles:
     source_status: BLOCKED
     fixture_status: FIXTURE_TESTED
     live_status: BLOCKED
-    notes: gateway_auth.entra is in review in Core (AIdome-co/aidome-core#3990), not on the pinned Core main. Fixture client-discovery-entra.json; separate aidome-token package (ADR-003).
+    notes: gateway_auth.entra is in review in Core, not on the Core main branch this matrix was checked against. Fixture client-discovery-entra.json; separate aidome-token package (ADR-003).
   - operation: client_discovery.oauth_client_sign_in_target
     language: aidome-token
     method: GET
@@ -114,4 +114,4 @@ profiles:
     source_status: BLOCKED
     fixture_status: FIXTURE_TESTED
     live_status: BLOCKED
-    notes: gateway_auth.oauth_client and gateway-oauth.json are in review in Core (AIdome-co/aidome-core#4056), not on the pinned Core main. Fixtures client-discovery-oauth-client.json and gateway-oauth.json (client ID as suggested in that review).
+    notes: gateway_auth.oauth_client and gateway-oauth.json are in review in Core, not on the Core main branch this matrix was checked against. Fixtures client-discovery-oauth-client.json and gateway-oauth.json (client ID as suggested in that review).

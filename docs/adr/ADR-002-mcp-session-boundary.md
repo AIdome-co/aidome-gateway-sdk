@@ -5,7 +5,7 @@
 
 ## Context
 
-The requested native session client must use the official MCP Python and TypeScript libraries and must interoperate with the installed Core proxy without forcing an incompatible protocol version. At Core `7d544db37af0330fb2cf2e704f0a858f38a30ae6`, `/api/gateway/mcp/proxy/` is a Django JSON-RPC POST view. It returns protocol version `2024-11-05` in initialize, no session header, HTTP 204 for `notifications/initialized`, and JSON responses for tools/resources methods. It has no session-store lifecycle, GET SSE, or DELETE handling.
+The requested native session client must use the official MCP Python and TypeScript libraries and must interoperate with the installed Core proxy without forcing an incompatible protocol version. In the AIdome Core main branch of 2026-12-20 (after Core v3.26.0), `/api/gateway/mcp/proxy/` is a Django JSON-RPC POST view. It returns protocol version `2024-11-05` in initialize, no session header, HTTP 204 for `notifications/initialized`, and JSON responses for tools/resources methods. It has no session-store lifecycle, GET SSE, or DELETE handling.
 
 ## Decision
 
