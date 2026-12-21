@@ -143,14 +143,73 @@ providers:
     key_cmd: "aidome-token --server https://<your-aidome-server> --format json"
 ```
 
+## When the server does not list your identity provider
+
+The server lists the identity providers it offers sign-in for in its discovery
+document. Until it lists yours, your AIdome admin gives you the issuer and the
+app (client) ID, and you add them to the command:
+
+```sh
+aidome-token --server https://<your-aidome-server> \
+  --issuer https://<your-keycloak>/realms/<realm> \
+  --client-id <client-id> --format raw
+```
+
+- **Every tool's command takes the same flags.** In the Codex and Goose `args`
+  above, and in the Hermes `key_cmd`, add `"--issuer", "<issuer>",
+  "--client-id", "<client-id>"` after the server.
+- **The helper works out the provider from the issuer:** an Entra sign-in host
+  is Entra ID, `https://accounts.google.com` is Google, `/oauth2/<id>` or an
+  Okta domain is Okta, `/realms/<name>` is Keycloak, and anything else is a
+  generic OpenID Connect provider. The same checks apply as for an issuer the
+  server lists (see [What it trusts](#what-it-trusts)).
+- **Scopes:** `--scopes` replaces the defaults, separated by spaces or commas.
+  Entra ID defaults to `<client-id>/.default`; ask your admin for the scope if
+  the gateway app's audience is not its client ID (for example
+  `api://<app>/.default`). Google, Okta and Keycloak keep the defaults
+  described in [For the AIdome admin](#for-the-aidome-admin).
+- **An issuer the server lists wins:** its client and scopes from the server are
+  used, and `--scopes` is ignored for it.
+- The gateway still accepts only tokens from issuers your admin trusts. Naming
+  an issuer here does not make the gateway trust it.
+
+Your IT team can push these commands to managed machines with the tool
+configuration, so nobody types them.
+
+**OpenCode** runs the helper itself through a `command` identity. It reruns the
+command when the 5 minutes OpenCode keeps a raw token are up (`opencode.json`):
+
+```json
+{
+  "identities": {
+    "aidome": {
+      "type": "command",
+      "name": "AIdome",
+      "command": [
+        "aidome-token", "--server", "https://<your-aidome-server>",
+        "--issuer", "<issuer>", "--client-id", "<client-id>", "--format", "raw"
+      ]
+    }
+  },
+  "provider": {
+    "aidome": { "identity": "aidome" }
+  }
+}
+```
+
+Use this in OpenCode versions that support `identities`; with older versions,
+use `opencode auth login` above, which works only for an identity provider the
+server lists.
+
 ## Options
 
 | Option | Meaning |
 |---|---|
 | `--server URL` | Your AIdome server. You can set `AIDOME_SERVER` instead. |
 | `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
-| `--issuer URL` | Which issuer to use when the server offers several. |
+| `--issuer URL` | Which issuer to use when the server offers several, or, with `--client-id`, one it does not list ([see above](#when-the-server-does-not-list-your-identity-provider)). |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
+| `--scopes LIST` | For an issuer the server does not list: the scopes to request, separated by spaces or commas. |
 | `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
 | `--device-code` | Sign in with a code entered in a browser on any device, instead of opening one here. The default where no browser can be opened: over SSH, or on Linux without a display. |
 | `--logout` | Forget the cached sign-in for that issuer and client. |
@@ -164,7 +223,8 @@ the server never publishes. Your AIdome admin gives it to you; set it in
 - The issuer, the app to sign in as and the scopes come from the server's
   public discovery document, `https://<your-aidome-server>/.well-known/aidome-client.json`:
   `gateway_auth.entra` for Entra ID, `gateway_auth.oidc` for the others
-  (`provider`, `issuer`, `client_id`, optional `scopes`).
+  (`provider`, `issuer`, `client_id`, optional `scopes`), or from `--issuer`,
+  `--client-id` and `--scopes` for an issuer the server does not list.
 - Entra ID: it signs in only at a Microsoft Entra sign-in host, with a tenant
   ID (never `common` or `organizations`).
 - Google: only at `https://accounts.google.com`. Okta: only at a custom

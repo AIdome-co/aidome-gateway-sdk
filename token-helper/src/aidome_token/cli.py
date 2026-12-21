@@ -12,6 +12,11 @@ Google Workspace, Okta and Keycloak through a standard device-code flow
 or with a device code where no browser can be opened (over SSH) or with
 ``--device-code``; later runs reuse or refresh the cached sign-in until the
 session ends.
+
+When the server does not list an issuer, ``--issuer`` with ``--client-id``
+(and ``--scopes`` where the defaults do not fit) names it instead, so an admin
+can hand out the whole command, for example through MDM. The gateway still
+accepts only tokens from issuers it trusts.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ ENTRA_LOGIN_HOSTS = frozenset(
 )
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_OKTA_DOMAINS = (".okta.com", ".oktapreview.com", ".okta-emea.com")
 
 
 class SignInError(Exception):
@@ -95,20 +101,74 @@ def _targets(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return entra + others
 
 
+def provider_for(issuer: str) -> str:
+    """The provider of an issuer named on the command line, read from its URL."""
+    parsed = urlparse(issuer)
+    path = parsed.path or ""
+    if (parsed.hostname or "").lower() in ENTRA_LOGIN_HOSTS:
+        return "entra"
+    if issuer == oidc.GOOGLE_ISSUER:
+        return "google"
+    if path.startswith("/oauth2/") or (parsed.hostname or "").lower().endswith(_OKTA_DOMAINS):
+        # An Okta host without /oauth2/<id> is the org authorization server,
+        # which the Okta checks then refuse with the reason.
+        return "okta"
+    if "/realms/" in path:
+        return "keycloak"
+    return "oidc"
+
+
+def configured_target(issuer: str, client_id: str, scopes: list[str]) -> dict[str, Any]:
+    """A sign-in target from ``--issuer``, ``--client-id`` and ``--scopes``.
+
+    It goes through the same checks as one the server lists: an Entra issuer
+    must be a pinned tenant, the others must match their provider's form.
+    """
+    issuer = issuer.strip().rstrip("/")
+    client_id = client_id.strip()
+    target: dict[str, Any] = {
+        "issuer": issuer,
+        "client_id": client_id,
+        "provider": provider_for(issuer),
+    }
+    if target["provider"] == "entra":
+        target["tenant_id"] = urlparse(issuer).path.strip("/").split("/")[0]
+        # The scope Core lists when the gateway app signs in as itself.
+        scopes = scopes or [f"{client_id}/.default"]
+    if scopes:
+        target["scopes"] = scopes
+    return target
+
+
+def parse_scopes(value: str | None) -> list[str]:
+    return [s for s in re.split(r"[\s,]+", value or "") if s]
+
+
 def select_target(
-    base: str, doc: dict[str, Any], issuer: str | None, client_id: str | None = None
+    base: str,
+    doc: dict[str, Any],
+    issuer: str | None,
+    client_id: str | None = None,
+    scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     entries = _targets(doc)
+    if issuer:
+        wanted = issuer.strip().rstrip("/")
+        matching = [e for e in entries if str(e.get("issuer", "")).rstrip("/") == wanted]
+        if not matching and client_id and client_id.strip():
+            return configured_target(wanted, client_id, scopes or [])
+        if not matching:
+            raise SignInError(
+                f"{base} offers no sign-in for issuer {issuer}. To sign in there anyway, "
+                "also pass --client-id with the app your AIdome admin gives you."
+            )
+        entries = matching
     if not entries:
         raise SignInError(
             f"{base} does not offer single sign-on for the gateway. Ask your AIdome "
-            "admin to add a trusted issuer, or use a personal access token."
+            "admin to add a trusted issuer, or for the --issuer and --client-id to "
+            "sign in with, or use a personal access token."
         )
-    if issuer:
-        wanted = issuer.strip().rstrip("/")
-        entries = [e for e in entries if str(e.get("issuer", "")).rstrip("/") == wanted]
-        if not entries:
-            raise SignInError(f"{base} offers no sign-in for issuer {issuer}.")
     if client_id:
         wanted_client = client_id.strip().lower()
         same_client = [e for e in entries if str(e.get("client_id") or "").lower() == wanted_client]
@@ -137,7 +197,7 @@ def authority_for(target: dict[str, Any]) -> str:
         or issuer.lower() != f"https://{host}/{tenant}/v2.0"
     ):
         raise SignInError(
-            f"The server's sign-in issuer {issuer!r} is not a Microsoft Entra ID tenant; "
+            f"The sign-in issuer {issuer!r} is not a Microsoft Entra ID tenant; "
             "refusing to sign in."
         )
     return f"https://{host}/{tenant}"
@@ -286,9 +346,20 @@ def _parser() -> argparse.ArgumentParser:
         default="raw",
         help="raw: the token alone (default); json: token, type and expiry.",
     )
-    parser.add_argument("--issuer", help="The issuer to use when the server offers several.")
     parser.add_argument(
-        "--client-id", help="The app (client) ID to sign in as, if the server names none."
+        "--issuer",
+        help="The issuer to use when the server offers several, or one it does not list "
+        "(with --client-id).",
+    )
+    parser.add_argument(
+        "--client-id",
+        help="The app (client) ID to sign in as, if the server names none. With --issuer, "
+        "signs in at an issuer the server does not list.",
+    )
+    parser.add_argument(
+        "--scopes",
+        help="For an issuer the server does not list: the scopes to request, separated by "
+        "spaces or commas. Default: <client-id>/.default for Entra ID, else the provider's.",
     )
     parser.add_argument(
         "--username", help="Entra ID: the cached account to use when you have several."
@@ -323,7 +394,7 @@ def main(
             raise SignInError("--server is required (or set AIDOME_SERVER).")
         base = _server_base(args.server)
         doc = fetch_discovery(base, opener or urllib.request.urlopen)
-        target = select_target(base, doc, args.issuer, args.client_id)
+        target = select_target(base, doc, args.issuer, args.client_id, parse_scopes(args.scopes))
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:
             raise SignInError(
