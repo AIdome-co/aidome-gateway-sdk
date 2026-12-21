@@ -268,6 +268,56 @@ def test_a_failed_sign_in_prints_no_token():
     assert "Sign-in failed" in err and "AADSTS70016" in err
 
 
+CONFIDENTIAL = (
+    "AADSTS7000218: The request body must contain the following parameter: "
+    "'client_assertion' or 'client_secret'."
+)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"error": "invalid_client", "error_description": CONFIDENTIAL},
+        {"error": "invalid_client", "error_description": "elsewhere", "error_codes": [7000218]},
+    ],
+)
+def test_device_code_on_a_confidential_app_says_to_allow_public_client_flows(failure):
+    def setup(app):
+        app.device_result = failure
+
+    code, out, err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
+
+    assert code == 1
+    assert out == ""
+    assert "Allow public client flows to Yes" in err
+    assert "Mobile and desktop" not in err
+
+
+def test_a_browser_sign_in_on_a_web_redirect_says_to_move_it_to_desktop():
+    def setup(app):
+        app.interactive_result = {"error": "invalid_client", "error_description": CONFIDENTIAL}
+
+    code, out, err, _ = run(
+        ["--server", SERVER], discovery(target()), setup, browser=lambda url: True
+    )
+
+    assert code == 1
+    assert out == ""
+    assert "AADSTS7000218" in err
+    assert "from Web to Mobile and desktop applications" in err
+    assert "Allow public client flows" not in err
+
+
+def test_other_device_code_failures_get_no_public_client_hint():
+    def setup(app):
+        app.device_result = {"error": "expired_token", "error_description": "AADSTS70020"}
+
+    _code, _out, err, _ = run(["--server", SERVER], discovery(target()), setup)
+
+    assert "AADSTS70020" in err
+    assert "public client" not in err
+
+
 def test_logout_forgets_the_accounts_of_that_tenant_only():
     def setup(app):
         app.accounts = [
