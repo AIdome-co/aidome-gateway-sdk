@@ -71,7 +71,7 @@ def check_issuer(provider: str, issuer: str) -> str:
     elif provider == "keycloak" and "/realms/" not in path:
         reason = "is not a Keycloak realm (/realms/<name>)"
     if reason:
-        raise OIDCError(f"The server's sign-in issuer {issuer!r} {reason}; refusing to sign in.")
+        raise OIDCError(f"The sign-in issuer {issuer!r} {reason}; refusing to sign in.")
     return issuer
 
 
