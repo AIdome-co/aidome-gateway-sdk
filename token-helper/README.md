@@ -42,6 +42,9 @@ caches tokens; this helper does both, so it ships on its own.
 opencode auth login https://<your-aidome-server>
 ```
 
+**Codex, Goose and Hermes** run the helper themselves and renew the token on
+their own; see [Tools that run the helper for you](#tools-that-run-the-helper-for-you).
+
 **Any tool that reads an OpenAI base URL and API key**:
 
 ```sh
@@ -67,18 +70,83 @@ So whether you have to do anything depends on how the tool gets its key:
 | How the tool gets its key | Renewal | What you do |
 |---|---|---|
 | Runs a command for each request, such as the AIdome SDKs' `token_provider` (below) | ✅ Automatic | Nothing, until your session ends |
+| Runs a command on a timer and after a rejected key, such as Codex, Goose and Hermes ([set up below](#tools-that-run-the-helper-for-you)) | ✅ Automatic | Nothing, until your session ends |
 | Runs the command once at sign-in and saves the result, such as OpenCode's `opencode auth login` | Manual | Run `opencode auth login https://<your-aidome-server>` again when OpenCode reports an expired key. It finishes without a browser while your session lasts. |
 | Reads an environment variable you set, such as `OPENAI_API_KEY` | Manual | Set the variable again with `$(aidome-token …)` and restart the tool. Also silent while your session lasts. |
 
 A tool that stores a key once and never asks again, for an unattended job or a
 long-running service, is better served by a personal access token.
 
+### Tools that run the helper for you
+
+These tools run `aidome-token` in the background and give it only a few seconds
+to answer, too short to enter a device code. **Run it once in a terminal first**
+so a sign-in is cached:
+
+```sh
+aidome-token --server https://<your-aidome-server> --format raw > /dev/null
+```
+
+After that each background run prints the cached or refreshed token at once.
+When your session ends the background run fails; run the line above again.
+Replace `<model-id>` with a model your AIdome admin enabled.
+
+**Codex** (`~/.codex/config.toml`). Codex re-runs the command every 5 minutes
+and after the gateway rejects the token:
+
+```toml
+model_provider = "aidome"
+model = "<model-id>"
+
+[model_providers.aidome]
+name = "AIdome"
+base_url = "https://<your-aidome-server>/v1"
+wire_api = "responses"
+
+[model_providers.aidome.auth]
+command = "aidome-token"
+args = ["--server", "https://<your-aidome-server>", "--format", "raw"]
+```
+
+**Goose** (`~/.config/goose/custom_providers/aidome.json`; on Windows
+`%APPDATA%\Block\goose\config\custom_providers\aidome.json`). Goose re-runs
+the command every `refresh_interval` seconds and after the gateway rejects the
+token. Its default is an hour, as long as the token lasts, so set 300:
+
+```json
+{
+  "name": "aidome",
+  "engine": "openai",
+  "display_name": "AIdome",
+  "base_url": "https://<your-aidome-server>/v1/chat/completions",
+  "models": [{ "name": "<model-id>", "context_limit": 128000 }],
+  "requires_auth": true,
+  "auth": {
+    "command": "aidome-token",
+    "args": ["--server", "https://<your-aidome-server>", "--format", "raw"],
+    "refresh_interval": 300
+  }
+}
+```
+
+**Hermes** (`~/.hermes/config.yaml`). Hermes reads `expires_in` from the JSON
+output and keeps the token until shortly before it expires:
+
+```yaml
+providers:
+  aidome:
+    base_url: "https://<your-aidome-server>/v1"
+    api_mode: chat_completions
+    model: <model-id>
+    key_cmd: "aidome-token --server https://<your-aidome-server> --format json"
+```
+
 ## Options
 
 | Option | Meaning |
 |---|---|
 | `--server URL` | Your AIdome server. You can set `AIDOME_SERVER` instead. |
-| `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time). |
+| `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
 | `--issuer URL` | Which issuer to use when the server offers several. |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
 | `--username UPN` | Entra ID only: which cached account to use when you have several. |

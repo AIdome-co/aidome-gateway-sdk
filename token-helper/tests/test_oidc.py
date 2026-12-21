@@ -175,6 +175,8 @@ def test_okta_asks_for_a_refresh_token_and_slows_down_when_told(clock):
         "access_token": "eyJ.okta",
         "token_type": "Bearer",
         "expires_on": NOW + 15 + 3600,
+        "expires_in": 3600,
+        "expires_at": "2027-01-15T09:00:15Z",
     }
     assert idp.posts("/device")[0]["scope"] == "openid profile offline_access"
     assert clock.sleeps == [5, 10]
@@ -193,7 +195,7 @@ def test_google_sends_its_id_token_and_the_client_secret_from_the_environment(cl
     assert out == jwt(NOW + 3600)
     assert "https://idp.example.com/activate" in err
     assert idp.posts("/device") == [{"client_id": CLIENT, "scope": "openid email profile"}]
-    assert idp.posts("/token")[0]["client_secret"] == "s3cret-from-env"
+    assert idp.posts("/token")[0]["client_secret"] == "s3cret-from-env"  # pragma: allowlist secret
     assert "s3cret" not in out + err
 
 
@@ -205,7 +207,18 @@ def test_the_expiry_of_an_id_token_is_its_own_not_the_access_token_s(clock, monk
     code, out, _err = run(["--format", "json"], idp, clock=clock)
 
     assert code == 0
-    assert json.loads(out)["expires_on"] == NOW + 1800
+    body = json.loads(out)
+    assert body["expires_on"] == NOW + 1800
+    assert body["expires_in"] == 1800 - 5  # one 5 s poll before the token came
+    assert body["expires_at"] == "2027-01-15T08:30:00Z"
+
+
+def test_an_expired_token_never_reports_negative_seconds_left(clock):
+    out = io.StringIO()
+
+    cli._print("t", NOW - 5, "json", out)
+
+    assert json.loads(out.getvalue())["expires_in"] == 0
 
 
 def test_google_without_a_client_secret_says_how_to_give_one(clock, monkeypatch):

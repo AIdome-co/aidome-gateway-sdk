@@ -23,7 +23,7 @@ from urllib.parse import urlencode, urlparse
 
 CACHE_FILE_NAME = "oidc_token_cache.bin"
 # The name of the variable holding Google's client secret, not a secret itself.
-CLIENT_SECRET_ENV = "AIDOME_TOKEN_CLIENT_SECRET"  # nosec B105
+CLIENT_SECRET_ENV = "AIDOME_TOKEN_CLIENT_SECRET"  # nosec B105  # pragma: allowlist secret
 GOOGLE_ISSUER = "https://accounts.google.com"
 PROVIDERS = frozenset({"google", "okta", "keycloak", "oidc"})
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"

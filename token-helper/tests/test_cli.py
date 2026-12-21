@@ -1,5 +1,6 @@
 import io
 import json
+import time
 
 import pytest
 
@@ -128,14 +129,28 @@ def test_raw_prints_only_the_token_on_stdout_and_the_prompt_on_stderr():
     assert app.authority == f"https://login.microsoftonline.com/{TENANT}"
 
 
-def test_json_reports_the_token_and_when_it_expires():
+@pytest.fixture
+def tokyo(monkeypatch):
+    """Run in a non-UTC local zone, so a timestamp printed in local time shows."""
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_json_reports_the_token_and_when_it_expires(monkeypatch, tokyo):
+    monkeypatch.setattr(cli.time, "time", lambda: 1_800_000_000.4)
     code, out, _err, _ = run(["--server", SERVER, "--format", "json"], discovery(target()))
 
     assert code == 0
-    body = json.loads(out)
-    assert body["access_token"] == "eyJ.device"
-    assert body["token_type"] == "Bearer"
-    assert isinstance(body["expires_on"], int)
+    assert json.loads(out) == {
+        "access_token": "eyJ.device",
+        "token_type": "Bearer",
+        "expires_on": 1_800_003_599,
+        "expires_in": 3599,
+        "expires_at": "2027-01-15T08:59:59Z",
+    }
 
 
 def test_a_cached_account_of_the_tenant_signs_in_silently():
