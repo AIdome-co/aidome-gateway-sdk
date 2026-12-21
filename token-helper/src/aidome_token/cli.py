@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
@@ -319,7 +320,16 @@ def main(
 
 def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:
     if fmt == "json":
-        json.dump({"access_token": token, "token_type": "Bearer", "expires_on": expires_on}, stdout)
+        # expires_on for Azure CLI compatibility, expires_in for tools that cache
+        # by seconds left (Hermes), expires_at for tools that read a timestamp.
+        body = {
+            "access_token": token,
+            "token_type": "Bearer",
+            "expires_on": expires_on,
+            "expires_in": max(0, expires_on - int(time.time())),
+            "expires_at": datetime.fromtimestamp(expires_on, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        json.dump(body, stdout)
         stdout.write("\n")
     else:
         stdout.write(token)
