@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 from aidome_token import loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
+EXCHANGE_PATH = "/api/client/v1/cli/exchange/"
 CACHE_FILE_NAME = "msal_token_cache.bin"
 
 # Public-cloud and sovereign-cloud Entra sign-in hosts.
@@ -80,6 +81,56 @@ def fetch_discovery(base: str, opener: Callable[..., Any]) -> dict[str, Any]:
     if not isinstance(doc, dict):
         raise SignInError(f"{base}{DISCOVERY_PATH} is not a JSON discovery document.")
     return doc
+
+
+def exchange_token(
+    base: str,
+    provider_token: str,
+    provider_expires_in: int,
+    opener: Callable[..., Any],
+    stderr: TextIO,
+) -> tuple[str, int]:
+    """Exchange an IdP token for a fresh gateway PAT, or use it briefly offline."""
+    url = base + EXCHANGE_PATH
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"client_name": "aidome-token"}).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {provider_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=15) as response:
+            body = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise SignInError(f"AIdome rejected identity token (HTTP {exc.code})") from None
+        raise SignInError(f"AIdome token exchange failed (HTTP {exc.code})") from None
+    except (urllib.error.URLError, OSError):
+        print(
+            "aidome-token: exchange unreachable; using short-lived IdP token",
+            file=stderr,
+        )
+        return provider_token, max(0, provider_expires_in)
+    except ValueError:
+        raise SignInError("AIdome token exchange returned invalid JSON.") from None
+
+    if (
+        not isinstance(body, dict)
+        or not isinstance(body.get("access_token"), str)
+        or not body["access_token"]
+    ):
+        raise SignInError("AIdome token exchange returned an invalid response.")
+    try:
+        expires_in = int(body["expires_in"])
+    except (KeyError, TypeError, ValueError):
+        raise SignInError("AIdome token exchange returned an invalid expiry.") from None
+    if expires_in < 0:
+        raise SignInError("AIdome token exchange returned an invalid expiry.")
+    return body["access_token"], expires_in
 
 
 def _describe(entry: dict[str, Any]) -> str:
@@ -314,15 +365,16 @@ def main(
     stderr: TextIO | None = None,
     find_browser: Callable[[], loopback.Browser | None] = loopback.system_browser,
 ) -> int:
-    stdout = stdout or sys.stdout
-    stderr = stderr or sys.stderr
+    stdout = stdout if stdout is not None else sys.stdout
+    stderr = stderr if stderr is not None else sys.stderr
     args = _parser().parse_args(argv)
     browser = None if args.device_code else find_browser()
+    http = opener or urllib.request.urlopen
     try:
         if not args.server:
             raise SignInError("--server is required (or set AIDOME_SERVER).")
         base = _server_base(args.server)
-        doc = fetch_discovery(base, opener or urllib.request.urlopen)
+        doc = fetch_discovery(base, http)
         target = select_target(base, doc, args.issuer, args.client_id)
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:
@@ -331,39 +383,51 @@ def main(
                 "the application (client) ID your AIdome admin gives you."
             )
         if target["provider"] != "entra":
-            return _sign_in_oidc(
-                target, client_id, args, opener, oidc_store, sleep, stdout, stderr, browser
+            result = _sign_in_oidc(
+                target, client_id, args, http, oidc_store, sleep, stderr, browser
             )
-        authority = authority_for(target)
-        scopes = [s for s in target.get("scopes") or [] if isinstance(s, str) and s]
-        if not scopes:
-            raise SignInError(f"{base} names no scope to request.")
-        tenant = authority.rsplit("/", 1)[1]
-        app = (app_factory or _default_app_factory(stderr))(client_id, authority)
+            if result is None:
+                return 0
+            provider_token = result["token"]
+            provider_expires_in = max(0, int(result["expires_on"]) - int(time.time()))
+        else:
+            authority = authority_for(target)
+            scopes = [s for s in target.get("scopes") or [] if isinstance(s, str) and s]
+            if not scopes:
+                raise SignInError(f"{base} names no scope to request.")
+            tenant = authority.rsplit("/", 1)[1]
+            app = (app_factory or _default_app_factory(stderr))(client_id, authority)
 
-        if args.logout:
-            for account in _tenant_accounts(app, tenant, args.username):
-                app.remove_account(account)
-            return 0
+            if args.logout:
+                for account in _tenant_accounts(app, tenant, args.username):
+                    app.remove_account(account)
+                return 0
 
-        result = acquire(app, scopes, tenant, args.username, stderr, browser is not None)
-    except SignInError as exc:
+            result = acquire(app, scopes, tenant, args.username, stderr, browser is not None)
+            provider_token = result["access_token"]
+            provider_expires_in = max(0, int(result.get("expires_in") or 0))
+    except (SignInError, oidc.OIDCError) as exc:
         print(f"aidome-token: {exc}", file=stderr)
         return 1
 
-    expires_on = int(time.time()) + int(result.get("expires_in") or 0)
-    return _print(result["access_token"], expires_on, args.format, stdout)
+    try:
+        token, expires_in = exchange_token(base, provider_token, provider_expires_in, http, stderr)
+    except SignInError as exc:
+        print(f"aidome-token: {exc}", file=stderr)
+        return 1
+    return _print(token, expires_in, args.format, stdout)
 
 
-def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:
+def _print(token: str, expires_in: int, fmt: str, stdout: TextIO) -> int:
+    seconds_left = max(0, int(expires_in))
+    expires_on = int(time.time()) + seconds_left
     if fmt == "json":
-        # expires_on for Azure CLI compatibility, expires_in for tools that cache
-        # by seconds left (Hermes), expires_at for tools that read a timestamp.
+        # Preserve the legacy schema for Azure CLI, cache-aware tools and timestamp readers.
         body = {
             "access_token": token,
             "token_type": "Bearer",
             "expires_on": expires_on,
-            "expires_in": max(0, expires_on - int(time.time())),
+            "expires_in": seconds_left,
             "expires_at": datetime.fromtimestamp(expires_on, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         json.dump(body, stdout)
@@ -378,34 +442,26 @@ def _sign_in_oidc(
     target: dict[str, Any],
     client_id: str,
     args: argparse.Namespace,
-    opener: Callable[..., Any] | None,
+    opener: Callable[..., Any],
     store: oidc.TokenStore | None,
     sleep: Callable[[float], None],
-    stdout: TextIO,
     stderr: TextIO,
     browser: loopback.Browser | None = None,
-) -> int:
-    try:
-        if store is None:
-            path = default_cache_path(oidc.CACHE_FILE_NAME)
-            store = oidc.TokenStore(build_persistence(path, stderr))
-        result = oidc.sign_in(
-            target,
-            client_id,
-            opener=opener or urllib.request.urlopen,
-            store=store,
-            stderr=stderr,
-            client_secret=os.environ.get(oidc.CLIENT_SECRET_ENV) or None,
-            logout=args.logout,
-            sleep=sleep,
-            browser=browser,
-        )
-    except oidc.OIDCError as exc:
-        print(f"aidome-token: {exc}", file=stderr)
-        return 1
-    if result is None:
-        return 0
-    return _print(result["token"], result["expires_on"], args.format, stdout)
+) -> dict[str, Any] | None:
+    if store is None:
+        path = default_cache_path(oidc.CACHE_FILE_NAME)
+        store = oidc.TokenStore(build_persistence(path, stderr))
+    return oidc.sign_in(
+        target,
+        client_id,
+        opener=opener,
+        store=store,
+        stderr=stderr,
+        client_secret=os.environ.get(oidc.CLIENT_SECRET_ENV) or None,
+        logout=args.logout,
+        sleep=sleep,
+        browser=browser,
+    )
 
 
 if __name__ == "__main__":

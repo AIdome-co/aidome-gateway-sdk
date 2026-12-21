@@ -48,10 +48,16 @@ class _App:
 def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
     body = FIXTURE.read_bytes()
     seen_urls = []
+    seen_requests = []
     apps = []
 
     def opener(request, timeout):
         seen_urls.append(request.full_url)
+        seen_requests.append(request)
+        if request.full_url == "https://gateway.example.test" + cli.EXCHANGE_PATH:
+            return _Response(
+                json.dumps({"access_token": "aid_pat_fixture", "expires_in": 3599}).encode()
+            )
         return _Response(body)
 
     def factory(client_id, authority):
@@ -69,8 +75,14 @@ def test_the_fixture_signs_in_to_its_tenant_as_its_client_with_its_scope():
     )
 
     assert code == 0, err.getvalue()
-    assert out.getvalue() == "eyJ.fixture"
-    assert seen_urls == ["https://gateway.example.test/.well-known/aidome-client.json"]
+    assert out.getvalue() == "aid_pat_fixture"
+    assert seen_urls == [
+        "https://gateway.example.test/.well-known/aidome-client.json",
+        "https://gateway.example.test" + cli.EXCHANGE_PATH,
+    ]
+    exchange_request = seen_requests[1]
+    assert exchange_request.get_header("Authorization") == "Bearer eyJ.fixture"
+    assert json.loads(exchange_request.data) == {"client_name": "aidome-token"}
     assert apps[0].client_id == CLIENT
     assert apps[0].authority == f"https://login.microsoftonline.com/{TENANT}"
     assert apps[0].device_scopes == [f"{CLIENT}/.default"]
@@ -94,9 +106,15 @@ def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(provider, scope, k
     target = next(e for e in doc["gateway_auth"]["oidc"] if e["provider"] == provider)
     issuer = target["issuer"]
     posts = []
+    exchange_requests = []
 
     def opener(request, timeout):
         url = request.full_url
+        if url.endswith(cli.EXCHANGE_PATH):
+            exchange_requests.append(request)
+            return _Response(
+                json.dumps({"access_token": "aid_pat_fixture", "expires_in": 3599}).encode()
+            )
         if url.endswith("/.well-known/aidome-client.json"):
             return _Response(body)
         if url == issuer + "/.well-known/openid-configuration":
@@ -125,7 +143,10 @@ def test_each_oidc_entry_signs_in_at_its_issuer_as_its_client(provider, scope, k
     )
 
     assert code == 0, err.getvalue()
-    assert out.getvalue() == "eyJ.fixture"
+    assert out.getvalue() == "aid_pat_fixture"
+    assert len(exchange_requests) == 1
+    assert exchange_requests[0].get_header("Authorization") == "Bearer eyJ.fixture"
+    assert json.loads(exchange_requests[0].data) == {"client_name": "aidome-token"}
     assert posts[0][1] == {"client_id": [target["client_id"]], "scope": [scope]}
     assert posts[1][1]["client_id"] == [target["client_id"]]
 

@@ -1,6 +1,8 @@
 import io
 import json
 import time
+import urllib.error
+from email.message import Message
 
 import pytest
 
@@ -34,7 +36,8 @@ def discovery(*targets):
 
 
 class FakeResponse(io.BytesIO):
-    status = 200
+    def __init__(self, body):
+        super().__init__(body)
 
     def __enter__(self):
         return self
@@ -44,13 +47,26 @@ class FakeResponse(io.BytesIO):
 
 
 class Opener:
-    def __init__(self, doc):
+    def __init__(self, doc, exchange_response=None, exchange_error=None):
         self.doc = doc
+        self.exchange_response = exchange_response or {
+            "access_token": "aid_pat_fixture",
+            "expires_in": 3599,
+        }
+        self.exchange_error = exchange_error
         self.urls = []
+        self.requests = []
 
     def __call__(self, request, timeout):
         self.urls.append(request.full_url)
-        return FakeResponse(json.dumps(self.doc).encode())
+        self.requests.append(request)
+        if request.full_url.endswith(cli.EXCHANGE_PATH):
+            if self.exchange_error:
+                raise self.exchange_error
+            body = self.exchange_response
+        else:
+            body = self.doc
+        return FakeResponse(json.dumps(body).encode())
 
 
 class FakeCache:
@@ -110,8 +126,8 @@ def _reset():
     FakeApp.instances = []
 
 
-def run(argv, doc, app_setup=None, browser=None):
-    opener = Opener(doc)
+def run(argv, doc, app_setup=None, browser=None, exchange_response=None, exchange_error=None):
+    opener = Opener(doc, exchange_response, exchange_error)
 
     def factory(client_id, authority):
         app = FakeApp(client_id, authority=authority)
@@ -135,9 +151,15 @@ def test_raw_prints_only_the_token_on_stdout_and_the_prompt_on_stderr():
     code, out, err, opener = run(["--server", SERVER + "/", "--format", "raw"], discovery(target()))
 
     assert code == 0
-    assert out == "eyJ.device"
+    assert out == "aid_pat_fixture"
     assert "enter ABCD" in err
-    assert opener.urls == [f"{SERVER}/.well-known/aidome-client.json"]
+    assert opener.urls == [
+        f"{SERVER}/.well-known/aidome-client.json",
+        f"{SERVER}{cli.EXCHANGE_PATH}",
+    ]
+    exchange_request = opener.requests[1]
+    assert exchange_request.get_header("Authorization") == "Bearer eyJ.device"
+    assert json.loads(exchange_request.data) == {"client_name": "aidome-token"}
     app = FakeApp.instances[0]
     assert app.client_id == CLIENT
     assert app.authority == f"https://login.microsoftonline.com/{TENANT}"
@@ -159,12 +181,45 @@ def test_json_reports_the_token_and_when_it_expires(monkeypatch, tokyo):
 
     assert code == 0
     assert json.loads(out) == {
-        "access_token": "eyJ.device",
+        "access_token": "aid_pat_fixture",
         "token_type": "Bearer",
         "expires_on": 1_800_003_599,
         "expires_in": 3599,
         "expires_at": "2027-01-15T08:59:59Z",
     }
+
+
+@pytest.mark.parametrize(
+    "status, message",
+    [
+        (401, "AIdome rejected identity token (HTTP 401)"),
+        (403, "AIdome rejected identity token (HTTP 403)"),
+        (500, "AIdome token exchange failed (HTTP 500)"),
+    ],
+)
+def test_http_exchange_errors_fail_closed(status, message):
+    error = urllib.error.HTTPError(
+        SERVER + cli.EXCHANGE_PATH, status, "exchange failed", Message(), io.BytesIO()
+    )
+
+    code, out, err, _ = run(["--server", SERVER], discovery(target()), exchange_error=error)
+
+    assert code == 1
+    assert out == ""
+    assert message in err
+
+
+@pytest.mark.parametrize(
+    "error",
+    [urllib.error.URLError("offline"), OSError("offline")],
+)
+def test_an_unreachable_exchange_falls_back_to_the_short_lived_idp_token(error):
+    code, out, err, opener = run(["--server", SERVER], discovery(target()), exchange_error=error)
+
+    assert code == 0
+    assert out == "eyJ.device"
+    assert "exchange unreachable; using short-lived IdP token" in err
+    assert opener.urls[-1] == SERVER + cli.EXCHANGE_PATH
 
 
 def test_a_cached_account_of_the_tenant_signs_in_silently():
@@ -178,7 +233,7 @@ def test_a_cached_account_of_the_tenant_signs_in_silently():
 
     code, out, err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
 
-    assert (code, out, err) == (0, "eyJ.silent", "")
+    assert (code, out, err) == (0, "aid_pat_fixture", "")
     app = FakeApp.instances[0]
     assert app.device_flows == 0
     assert app.silent_calls == [([f"{CLIENT}/.default"], app.accounts[1])]
@@ -191,7 +246,7 @@ def test_an_expired_session_falls_back_to_a_device_code_sign_in():
 
     code, out, _err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
 
-    assert (code, out) == (0, "eyJ.device")
+    assert (code, out) == (0, "aid_pat_fixture")
     assert FakeApp.instances[0].device_flows == 1
 
 
@@ -212,7 +267,7 @@ def test_a_target_without_a_client_needs_one_on_the_command_line():
     assert "--client-id" in err
 
     code, out, _err, _ = run(["--server", SERVER, "--client-id", CLIENT, "--format", "raw"], doc)
-    assert (code, out) == (0, "eyJ.device")
+    assert (code, out) == (0, "aid_pat_fixture")
 
 
 def test_several_tenants_need_an_issuer_choice():
@@ -291,8 +346,11 @@ def test_the_server_can_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("AIDOME_SERVER", SERVER)
     code, out, _err, opener = run(["--format", "raw"], discovery(target()))
 
-    assert (code, out) == (0, "eyJ.device")
-    assert opener.urls == [f"{SERVER}/.well-known/aidome-client.json"]
+    assert (code, out) == (0, "aid_pat_fixture")
+    assert opener.urls == [
+        f"{SERVER}/.well-known/aidome-client.json",
+        f"{SERVER}{cli.EXCHANGE_PATH}",
+    ]
 
 
 def test_a_guest_signed_in_to_the_tenant_is_reused_and_logged_out():
@@ -304,7 +362,7 @@ def test_a_guest_signed_in_to_the_tenant_is_reused_and_logged_out():
         app.silent_result = {"access_token": "eyJ.guest", "expires_in": 3000}
 
     code, out, _err, _ = run(["--server", SERVER, "--format", "raw"], discovery(target()), setup)
-    assert (code, out) == (0, "eyJ.guest")
+    assert (code, out) == (0, "aid_pat_fixture")
     assert FakeApp.instances[-1].device_flows == 0
 
     code, _out, _err, _ = run(["--server", SERVER, "--logout"], discovery(target()), setup)
@@ -357,7 +415,7 @@ def test_with_a_browser_entra_signs_in_there_instead_of_with_a_device_code():
     code, out, err, _ = run(argv, discovery(target()), browser=lambda url: True)
 
     assert code == 0
-    assert out == "eyJ.browser"
+    assert out == "aid_pat_fixture"
     assert "Opening your browser" in err
     app = FakeApp.instances[0]
     assert app.device_flows == 0
@@ -377,7 +435,7 @@ def test_a_cached_account_still_signs_in_silently_when_a_browser_is_there():
     )
 
     assert code == 0
-    assert out == "eyJ.silent"
+    assert out == "aid_pat_fixture"
     assert FakeApp.instances[0].interactive_calls == []
 
 
@@ -387,7 +445,7 @@ def test_device_code_flag_skips_the_browser():
     )
 
     assert code == 0
-    assert out == "eyJ.device"
+    assert out == "aid_pat_fixture"
     assert "enter ABCD" in err
     assert FakeApp.instances[0].interactive_calls == []
 

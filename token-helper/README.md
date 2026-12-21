@@ -179,6 +179,12 @@ the server never publishes. Your AIdome admin gives it to you; set it in
   `state`, ignores a redirect with any other `state`, refuses an answer whose
   `iss` names another issuer, and never logs or shows the code.
 - It refuses a plain `http` AIdome server except for `localhost`.
+- After sign-in, it sends the IdP token to the AIdome CLI exchange endpoint and
+  prints the returned gateway PAT. The PAT is never cached; the IdP sign-in may
+  be reused and exchanged on each invocation.
+- If the exchange endpoint returns an HTTP error, sign-in fails without printing
+  a token. If the endpoint is unreachable, the helper prints the short-lived IdP
+  token with a warning instead.
 
 ## Token cache
 

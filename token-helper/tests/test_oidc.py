@@ -5,6 +5,7 @@ import io
 import json
 import socket
 import urllib.error
+from email.message import Message
 from urllib.parse import parse_qs
 
 import pytest
@@ -76,20 +77,39 @@ class Idp:
             f"{issuer}/token": [],
         }
         self.calls = []  # (url, form)
+        self.token_expirations = {}
 
     def token(self, *bodies):
         self.routes[next(u for u in self.routes if u.endswith("/token"))].extend(bodies)
 
     def __call__(self, request, timeout):
+        url = request.full_url
+        if url == SERVER + cli.EXCHANGE_PATH:
+            self.calls.append((url, None))
+            token = request.get_header("Authorization").removeprefix("Bearer ")
+            expires_on = self.token_expirations.get(token, oidc.time.time() + 3600)
+            return Response(
+                json.dumps(
+                    {
+                        "access_token": token,
+                        "expires_in": max(0, int(expires_on - oidc.time.time())),
+                    }
+                ).encode()
+            )
+
         form = parse_qs(request.data.decode()) if request.data else None
         form = {k: v[0] for k, v in (form or {}).items()}
-        self.calls.append((request.full_url, form))
-        queue = self.routes[request.full_url]
+        self.calls.append((url, form))
+        queue = self.routes[url]
         body = queue.pop(0) if len(queue) > 1 else queue[0]
-        if isinstance(body, dict) and "error" in body and request.full_url.endswith("/token"):
+        if isinstance(body, dict) and "error" in body and url.endswith("/token"):
             raise urllib.error.HTTPError(
-                request.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(body).encode())
+                url, 400, "Bad Request", Message(), io.BytesIO(json.dumps(body).encode())
             )
+        if url.endswith("/token") and isinstance(body, dict):
+            token = body.get("id_token") or body.get("access_token")
+            if token:
+                self.token_expirations[token] = oidc._expires_at(body, token, oidc.time.time())
         return Response(json.dumps(body).encode())
 
     def posts(self, suffix):
@@ -218,7 +238,7 @@ def test_the_expiry_of_an_id_token_is_its_own_not_the_access_token_s(clock, monk
 def test_an_expired_token_never_reports_negative_seconds_left(clock):
     out = io.StringIO()
 
-    cli._print("t", NOW - 5, "json", out)
+    cli._print("t", 0, "json", out)
 
     assert json.loads(out.getvalue())["expires_in"] == 0
 
@@ -243,7 +263,10 @@ def test_a_cached_token_is_reused_until_shortly_before_it_expires(clock):
 
     clock.now += 200
     assert run([], idp, store, clock)[:2] == (0, "eyJ.first")
-    assert [u for u, _ in idp.calls[calls:]] == [f"{SERVER}/.well-known/aidome-client.json"]
+    assert [u for u, _ in idp.calls[calls:]] == [
+        f"{SERVER}/.well-known/aidome-client.json",
+        SERVER + cli.EXCHANGE_PATH,
+    ]
 
     clock.now += 60  # inside the renewal margin
     idp.routes[f"{KEYCLOAK}/token"].clear()
