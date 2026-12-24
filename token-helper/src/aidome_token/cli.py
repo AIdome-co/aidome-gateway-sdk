@@ -661,9 +661,10 @@ def setup_main(
 def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:
     if fmt == "json":
         # expires_on for Azure CLI compatibility, expires_in for tools that cache
-        # by seconds left (Hermes), expires_at for tools that read a timestamp.
+        # by seconds left (Hermes), token and expires_at for OpenCode.
         body = {
             "access_token": token,
+            "token": token,
             "token_type": "Bearer",
             "expires_on": expires_on,
             "expires_in": max(0, expires_on - int(time.time())),

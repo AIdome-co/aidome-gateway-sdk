@@ -74,7 +74,21 @@ def _write(machine: Machine, path: Path, text: str) -> None:
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    try:  # utf-8-sig: Windows editors and PowerShell may start the file with a mark
+        return path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    except UnicodeDecodeError as exc:
+        raise SetupError(f"{path} is not UTF-8 text; save it as UTF-8, then rerun") from exc
+
+
+def _with_json_output(args: list[str]) -> list[str]:
+    """The helper's arguments for a tool that reads the expiry from its output."""
+    return ["json" if a == "raw" else a for a in args]
+
+
+def _shell_command(machine: Machine, args: list[str]) -> str:
+    """The helper as one line, quoted for the shell the tool runs it in."""
+    argv = [HELPER, *args]
+    return subprocess.list2cmdline(argv) if machine.windows else shlex.join(argv)
 
 
 # --- Codex -----------------------------------------------------------------------
@@ -117,11 +131,17 @@ def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
 
 # --- OpenCode 2.x ------------------------------------------------------------------
 # The global config: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode, on every
-# platform. OpenCode 1.x has no command identity.
+# platform. OpenCode 1.x has no command identity. It keeps a token that comes without
+# an expiry for five minutes, past the end of a short one, so its command asks for
+# --format json.
 
 
 def opencode(machine: Machine, server: str, model: str, args: list[str]) -> Path:
-    version = re.search(r"(\d+)\.\d+", machine.run(["opencode", "--version"]))
+    # The full path: on Windows npm installs opencode.cmd, which "opencode" does not start.
+    executable = machine.which("opencode")
+    if not executable:
+        raise SetupError("opencode was not found on PATH; install OpenCode 2.x, then rerun")
+    version = re.search(r"(\d+)\.\d+", machine.run([executable, "--version"]))
     if not version or int(version.group(1)) < 2:
         raise SetupError("OpenCode 1.x cannot run the helper; update to 2.x or use a PAT")
     base = (machine.env_path("XDG_CONFIG_HOME") or machine.home / ".config") / "opencode"
@@ -137,13 +157,17 @@ def opencode(machine: Machine, server: str, model: str, args: list[str]) -> Path
         ) from exc
     if not isinstance(doc, dict):
         raise SetupError(f"{path} is not a JSON object")
+    identities, providers = doc.setdefault("identities", {}), doc.setdefault("providers", {})
+    if not isinstance(identities, dict) or not isinstance(providers, dict):
+        raise SetupError(f"{path} has identities or providers that is not a JSON object")
     doc.setdefault("$schema", "https://opencode.ai/config.json")
-    doc.setdefault("identities", {})["aidome"] = {
+    doc["model"] = f"aidome/{model}"
+    identities["aidome"] = {
         "type": "command",
         "name": "AIdome",
-        "command": [HELPER, *args],
+        "command": [HELPER, *_with_json_output(args)],
     }
-    doc.setdefault("providers", {})["aidome"] = {
+    providers["aidome"] = {
         "name": "AIdome",
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": server + "/v1"},
@@ -185,7 +209,8 @@ def goose(machine: Machine, server: str, model: str, args: list[str]) -> Path:
 
 # --- Hermes ------------------------------------------------------------------------
 # $HERMES_HOME/config.yaml, else %LOCALAPPDATA%\hermes on Windows, else ~/.hermes.
-# Hermes reads the expiry from JSON output, so its command asks for --format json.
+# Hermes reads the expiry from JSON output, so its command asks for --format json, and
+# runs it through the system shell (cmd on Windows).
 
 
 def hermes(machine: Machine, server: str, model: str, args: list[str]) -> Path:
@@ -197,7 +222,7 @@ def hermes(machine: Machine, server: str, model: str, args: list[str]) -> Path:
         else:
             home = machine.home / ".hermes"
     path = home / "config.yaml"
-    command = " ".join([HELPER, *("json" if a == "raw" else a for a in args)])
+    command = _shell_command(machine, _with_json_output(args))
     block = (
         "  aidome:\n"
         f"    base_url: {json.dumps(server + '/v1')}\n"
@@ -255,8 +280,7 @@ def claude(machine: Machine, server: str, model: str, args: list[str]) -> Path:
     env = doc.setdefault("env", {})
     if not isinstance(env, dict):
         raise SetupError(f"{path} has an env that is not a JSON object")
-    argv = [HELPER, *args]
-    doc["apiKeyHelper"] = subprocess.list2cmdline(argv) if machine.windows else shlex.join(argv)
+    doc["apiKeyHelper"] = _shell_command(machine, args)
     env["ANTHROPIC_BASE_URL"] = server
     doc["model"] = model
     _write(machine, path, json.dumps(doc, indent=2) + "\n")

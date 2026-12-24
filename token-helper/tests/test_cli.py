@@ -160,6 +160,7 @@ def test_json_reports_the_token_and_when_it_expires(monkeypatch, tokyo):
     assert code == 0
     assert json.loads(out) == {
         "access_token": "eyJ.device",
+        "token": "eyJ.device",
         "token_type": "Bearer",
         "expires_on": 1_800_003_599,
         "expires_in": 3599,
