@@ -175,6 +175,7 @@ def test_okta_asks_for_a_refresh_token_and_slows_down_when_told(clock):
     body = json.loads(out)
     assert body == {
         "access_token": "eyJ.okta",
+        "token": "eyJ.okta",
         "token_type": "Bearer",
         "expires_on": NOW + 15 + 3600,
         "expires_in": 3600,

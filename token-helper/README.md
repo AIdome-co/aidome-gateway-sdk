@@ -60,7 +60,7 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
 | Tool | File it writes | What it keeps |
 |---|---|---|
 | Codex | `$CODEX_HOME/config.toml`, else `~/.codex/config.toml` | Your other settings; AIdome becomes the default `model_provider` |
-| OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider |
+| OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider, and sets `model` |
 | Goose | `custom_providers/aidome.json` in `~/.config/goose`, `%APPDATA%\Block\goose\config` on Windows, or `$GOOSE_PATH_ROOT/config` | Its own file |
 | Hermes | `config.yaml` in `$HERMES_HOME`, else `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows | Your other settings and providers; adds or replaces `aidome` |
 | Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` (`%USERPROFILE%\.claude` on Windows) | Your other settings; sets `apiKeyHelper`, `env.ANTHROPIC_BASE_URL` and `model` |
@@ -69,8 +69,15 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
   `<file>.aidome-backup-<time>`.
 - If sign-in fails, nothing is changed. A file it cannot edit safely (an
   `opencode.jsonc` or Claude Code `settings.json` with comments, a Hermes `providers` block on one line or
-  not indented by two spaces, or an unreadable `config.toml`) is left as it
-  was and reported with `!!`; add the settings below to it by hand.
+  not indented by two spaces, an unreadable `config.toml`, or any file that is
+  not UTF-8) is left as it was and reported with `!!`; add the settings below
+  to it by hand. The other tools are still set up.
+- Codex, OpenCode and Claude Code start with `<model-id>`. Goose and Hermes
+  get an `aidome` provider with that model, and keep the default they have
+  until you choose it.
+- Set up OpenCode before this version? Run `aidome-token setup` again: the
+  command it wrote left out when the token expires, so OpenCode could keep
+  using an expired one for a few minutes.
 - `--tool codex` (repeatable) sets up only the tools you name.
   `--no-sign-in` writes the settings without signing in, for a script that
   runs before the user does, such as an MDM login script.
@@ -233,8 +240,10 @@ aidome-token --server https://<your-aidome-server> \
 Your IT team can push these commands to managed machines with the tool
 configuration, so nobody types them.
 
-**OpenCode** runs the helper itself through a `command` identity. It reruns the
-command when the 5 minutes OpenCode keeps a raw token are up (`opencode.json`):
+**OpenCode** runs the helper itself through a `command` identity, and runs it
+again shortly before the token expires. Use `--format json`: with `raw`,
+OpenCode does not know when the token expires and keeps it for 5 minutes
+(`opencode.json`):
 
 ```json
 {
@@ -244,7 +253,7 @@ command when the 5 minutes OpenCode keeps a raw token are up (`opencode.json`):
       "name": "AIdome",
       "command": [
         "aidome-token", "--server", "https://<your-aidome-server>",
-        "--issuer", "<issuer>", "--client-id", "<client-id>", "--format", "raw"
+        "--issuer", "<issuer>", "--client-id", "<client-id>", "--format", "json"
       ]
     }
   },
@@ -270,7 +279,7 @@ server lists.
 | Option | Meaning |
 |---|---|
 | `--server URL` | Your AIdome server. You can set `AIDOME_SERVER` instead. |
-| `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
+| `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, the same value as `token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
 | `--issuer URL` | Which issuer to use when the server offers several, or, with `--client-id`, one it does not list ([see above](#when-the-server-does-not-list-your-identity-provider)). |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
 | `--scopes LIST` | For an issuer the server does not list: the scopes to request, separated by spaces or commas. |
@@ -283,8 +292,8 @@ as above, plus:
 
 | Option | Meaning |
 |---|---|
-| `--model ID` | Required. The model each tool uses by default. |
-| `--tool NAME` | `codex`, `opencode`, `goose` or `hermes`; repeat for several. Default: every one installed. |
+| `--model ID` | Required. The default model in Codex, OpenCode and Claude Code, and the model of the `aidome` provider in Goose and Hermes. |
+| `--tool NAME` | `codex`, `opencode`, `goose`, `hermes` or `claude`; repeat for several. Default: every one installed. |
 | `--no-sign-in` | Write the settings without signing in first. |
 
 Google sign-in also needs the client secret of the Google OAuth client, which

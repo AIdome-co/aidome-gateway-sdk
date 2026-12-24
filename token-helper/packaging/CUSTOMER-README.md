@@ -83,7 +83,7 @@ The bundle is about 30 MB. Deliver it as an app or package rather than as a scri
 ## Then set up the coding tools
 
 After the install, each developer runs one command. It signs them in and sets up Codex,
-OpenCode 2.x, Goose and Hermes:
+OpenCode 2.x, Goose, Hermes and Claude Code:
 
 ```sh
 aidome-token setup --server https://<your-aidome-server> --model <model-id>

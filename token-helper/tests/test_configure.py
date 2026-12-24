@@ -9,6 +9,7 @@ from aidome_token import cli, configure
 
 SERVER = "https://aidome.example.com"
 RAW = ["--server", SERVER, "--format", "raw"]
+JSON = ["--server", SERVER, "--format", "json"]
 
 
 def machine(tmp_path, *, env=None, windows=False, installed=configure.TOOLS, opencode="2.6.6"):
@@ -100,11 +101,13 @@ def test_opencode_merges_into_the_global_config(tmp_path):
     doc = json.loads(path.read_text())
     assert doc["theme"] == "x"
     assert doc["providers"]["other"] == {"name": "O"}
+    # json, not raw: OpenCode reuses a token without an expiry for five minutes.
     assert doc["identities"]["aidome"] == {
         "type": "command",
         "name": "AIdome",
-        "command": ["aidome-token", *RAW],
+        "command": ["aidome-token", *JSON],
     }
+    assert doc["model"] == "aidome/m"
     provider = doc["providers"]["aidome"]
     assert provider["identity"] == "aidome"
     assert provider["settings"] == {"baseURL": "https://aidome.example.com/v1"}
@@ -128,6 +131,37 @@ def test_opencode_refuses_a_file_with_comments(tmp_path):
     with pytest.raises(configure.SetupError, match="by hand"):
         configure.opencode(m, SERVER, "m", RAW)
     assert path.read_text() == '{ // mine\n "theme": "x" }'
+
+
+@pytest.mark.parametrize(
+    "old", ["[]", '{"identities": []}', '{"providers": "x"}', '{"identities": null}']
+)
+def test_opencode_refuses_a_shape_it_cannot_edit(tmp_path, old):
+    m = machine(tmp_path)
+    path = m.home / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(old)
+    with pytest.raises(configure.SetupError, match="JSON object"):
+        configure.opencode(m, SERVER, "m", RAW)
+    assert path.read_text() == old
+    assert backups(path) == []
+
+
+def test_opencode_runs_the_file_found_on_the_path(tmp_path):
+    """npm installs opencode.cmd on Windows, which the bare name does not start."""
+    ran = []
+    m = machine(tmp_path, windows=True)
+    m.which = lambda name: rf"C:\npm\{name}.cmd"
+    m.run = lambda cmd: ran.append(list(cmd)) or "2.6.6\n"
+    configure.opencode(m, SERVER, "m", RAW)
+    assert ran == [[r"C:\npm\opencode.cmd", "--version"]]
+
+
+def test_opencode_named_but_not_installed(tmp_path):
+    m = machine(tmp_path, installed=())
+    m.run = lambda cmd: pytest.fail("nothing to run")
+    with pytest.raises(configure.SetupError, match="not found"):
+        configure.opencode(m, SERVER, "m", RAW)
 
 
 @pytest.mark.parametrize("version", ["1.4.0", "", "opencode"])
@@ -200,6 +234,19 @@ def test_hermes_new_file(tmp_path):
         "model": "m1",
         "key_cmd": "aidome-token --server https://aidome.example.com --format json",
     }
+
+
+@pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        (False, f"aidome-token --server {SERVER} --scopes 'openid email' --format json"),
+        (True, f'aidome-token --server {SERVER} --scopes "openid email" --format json'),
+    ],
+)
+def test_hermes_quotes_the_helper_for_the_shell_it_runs_in(tmp_path, windows, expected):
+    args = ["--server", SERVER, "--scopes", "openid email", "--format", "raw"]
+    path = configure.hermes(machine(tmp_path, windows=windows), SERVER, "m", args)
+    assert hermes_doc(path.read_text())["aidome"]["key_cmd"] == expected
 
 
 def test_hermes_adds_to_existing_providers_and_keeps_the_rest(tmp_path):
@@ -298,6 +345,28 @@ def test_configure_only_installed_tools(tmp_path):
 def test_configure_named_tool_even_if_not_found(tmp_path):
     results = configure.configure(machine(tmp_path, installed=()), SERVER, "m", RAW, ["goose"])
     assert [(r.tool, r.status) for r in results] == [("goose", "done")]
+
+
+def test_configure_carries_on_past_a_file_that_is_not_utf8(tmp_path):
+    m = machine(tmp_path)
+    path = m.home / ".codex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    old = 'model = "x"\n'.encode("utf-16")
+    path.write_bytes(old)
+    results = configure.configure(m, SERVER, "m", RAW)
+    assert [r.status for r in results] == ["failed", "done", "done", "done", "done"]
+    assert "UTF-8" in results[0].detail
+    assert path.read_bytes() == old
+
+
+def test_a_utf8_file_with_a_byte_order_mark_is_edited(tmp_path):
+    """Windows PowerShell 5.1 writes one with ``-Encoding utf8``."""
+    m = machine(tmp_path)
+    path = m.home / ".hermes" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("providers:\n  other:\n    model: x\n", encoding="utf-8-sig")
+    configure.hermes(m, SERVER, "m", RAW)
+    assert set(hermes_doc(path.read_text(encoding="utf-8"))) == {"aidome", "other"}
 
 
 def test_configure_reports_a_failure_and_carries_on(tmp_path):
