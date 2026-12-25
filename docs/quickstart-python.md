@@ -29,14 +29,14 @@ with openai_client(config) as client:
 
 ## Metadata
 
-`GatewayClient` / `AsyncGatewayClient` expose source-confirmed model list and retrieve routes. IDs are passed exactly as returned by Core, including nested provider/model slashes.
+`GatewayClient` / `AsyncGatewayClient` expose source-confirmed model list and retrieve routes. IDs are passed exactly as returned by Core, including nested provider/model slashes. When the gateway states a model's limits or input types, they are on `context_length`, `max_input_tokens`, `max_output_tokens`, `input_modalities` and `output_modalities`; `None` means unknown, so keep your own default. TypeScript uses the camel-case names.
 
 ```python
 from aidome_gateway import GatewayClient
 
 with GatewayClient(config) as gateway:
     for model in gateway.list_models().data:
-        print(model.id, model.owned_by)
+        print(model.id, model.owned_by, model.context_length, model.max_output_tokens)
     selected = gateway.get_model("openrouter/vendor/model-id")
 ```
 

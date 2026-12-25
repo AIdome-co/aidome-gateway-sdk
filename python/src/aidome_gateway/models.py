@@ -38,6 +38,12 @@ class ModelInfo:
     pricing: ModelPricing | None
     supported_parameters: tuple[str, ...] | None
     extra: dict[str, Any]
+    # Limits and input types, when the gateway states them. ``None`` means unknown.
+    context_length: int | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    input_modalities: tuple[str, ...] | None = None
+    output_modalities: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +203,18 @@ def _number(value: object, field: str) -> float | None:
     return float(value)
 
 
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _string_tuple(value: object) -> tuple[str, ...] | None:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    return None
+
+
 def _model_info(value: object) -> ModelInfo:
     if not isinstance(value, dict):
         raise ProtocolError("Gateway model item was not an object", code="invalid_model")
@@ -267,6 +285,9 @@ def _model_info(value: object) -> ModelInfo:
         for key, item in value.items()
         if key not in known and not _SENSITIVE_EXTRA_KEY.search(key)
     }
+    architecture = value.get("architecture")
+    if not isinstance(architecture, dict):
+        architecture = {}
     return ModelInfo(
         id=model_id,
         object=kind,
@@ -275,6 +296,11 @@ def _model_info(value: object) -> ModelInfo:
         pricing=pricing,
         supported_parameters=tuple(supported) if supported is not None else None,
         extra=extra,
+        context_length=_positive_int(value.get("context_length")),
+        max_input_tokens=_positive_int(value.get("max_input_tokens")),
+        max_output_tokens=_positive_int(value.get("max_output_tokens")),
+        input_modalities=_string_tuple(architecture.get("input_modalities")),
+        output_modalities=_string_tuple(architecture.get("output_modalities")),
     )
 
 

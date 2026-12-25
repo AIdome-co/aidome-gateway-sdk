@@ -38,6 +38,22 @@ def test_shared_model_fixtures_parse_without_normalizing_or_leaking_sensitive_fi
     assert rich.pricing is not None and rich.pricing.output_cost_per_1k == 0
     assert rich.supported_parameters == ("tools", "temperature")
     assert rich.extra["architecture"]["input_modalities"] == ["text", "image"]
+    assert rich.context_length == 32000 and rich.extra["context_length"] == 32000
+    assert rich.max_input_tokens == 32000
+    assert rich.max_output_tokens == 4096
+    assert rich.input_modalities == ("text", "image")
+    assert rich.output_modalities == ("text",)
+    assert model.context_length is None and model.input_modalities is None
+    odd = parse_model(
+        {
+            "id": "odd",
+            "context_length": "32000",
+            "max_output_tokens": True,
+            "architecture": {"input_modalities": "text"},
+        }
+    )
+    assert (odd.context_length, odd.max_output_tokens, odd.input_modalities) == (None, None, None)
+    assert odd.extra["context_length"] == "32000"
     assert rich.extra["public_metadata"] == {"nested": ["kept"]}
     assert "provider_configuration" not in rich.extra
     assert parse_model({"id": "legacy", "input_cost_per_1k": 0}).pricing.input_cost_per_1k == 0

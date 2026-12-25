@@ -100,6 +100,16 @@ test("model parser preserves nested public metadata and distinguishes absent fro
   assert.equal(rich.id, "openrouter/vendor/qualified-model");
   assert.equal(rich.pricing?.outputCostPer1k, 0);
   assert.deepEqual(rich.supportedParameters, ["tools", "temperature"]);
+  assert.equal(rich.contextLength, 32000);
+  assert.equal(rich.maxInputTokens, 32000);
+  assert.equal(rich.maxOutputTokens, 4096);
+  assert.deepEqual(rich.inputModalities, ["text", "image"]);
+  assert.deepEqual(rich.outputModalities, ["text"]);
+  assert.equal(rich.extra.context_length, 32000);
+  assert.equal("contextLength" in legacy, false);
+  const odd = parseModel({ id: "odd", context_length: "32000", max_output_tokens: -1, architecture: { input_modalities: "text" } });
+  assert.deepEqual([odd.contextLength, odd.maxOutputTokens, odd.inputModalities], [undefined, undefined, undefined]);
+  assert.equal(odd.extra.context_length, "32000");
   assert.deepEqual((rich.extra.architecture as { input_modalities: string[] }).input_modalities, ["text", "image"]);
   assert.deepEqual(rich.extra.public_metadata, { nested: ["kept"] });
   assert.equal("provider_configuration" in rich.extra, false);

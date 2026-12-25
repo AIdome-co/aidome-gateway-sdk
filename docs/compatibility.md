@@ -6,6 +6,7 @@ Checked against the AIdome Core main branch of 2026-12-20 (after Core v3.26.0). 
 |---|---|---|---|---|
 | `GET /v1/models`, `GET /v1/models/{model_id}` | `SOURCE_VERIFIED` | `FIXTURE_TESTED` | `BLOCKED` | Old OpenAI envelope and nested public metadata both parse; IDs remain unchanged. |
 | Model list `supported_parameters` and OpenRouter-style per-token `pricing`; LiteLLM `/v1/model/info` capability/cost data | `SOURCE_VERIFIED` | `FIXTURE_TESTED` | `BLOCKED` | Pricing is omitted when unknown or exposure is disabled; per-token decimal strings remain exact. |
+| Model list limits (`context_length`, `max_input_tokens`, `max_output_tokens`) and `architecture` input/output types | `SOURCE_VERIFIED` | `FIXTURE_TESTED` | `BLOCKED` | A field is absent when Core does not know the value; the SDKs leave it unset. |
 | Model type and embedding dimensions | `NOT_SUPPORTED` | `NOT_SUPPORTED` | `BLOCKED` | Not included in Core's current public metadata allowlist; no local capability is inferred. |
 | OpenAI chat, Responses, embeddings | `SOURCE_VERIFIED` | `FIXTURE_TESTED` | `BLOCKED` | Official SDK interfaces retained; provider/profile parity not established. |
 | Anthropic Messages | `SOURCE_VERIFIED` | `FIXTURE_TESTED` | `BLOCKED` | Native Anthropic client, Bearer auth and version header covered. |

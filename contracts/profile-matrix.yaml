@@ -26,7 +26,7 @@ profiles:
     source_status: SOURCE_VERIFIED
     fixture_status: FIXTURE_TESTED
     live_status: BLOCKED
-    notes: /v1/models includes supported_parameters and optional OpenRouter-style pricing; /v1/model/info includes supports_function_calling and per-token cost fields. Missing price is distinct from zero.
+    notes: /v1/models includes optional context_length, max_input_tokens, max_output_tokens and architecture modalities, supported_parameters and optional OpenRouter-style pricing; /v1/model/info includes supports_function_calling and per-token cost fields. Missing price is distinct from zero.
   - operation: openai.chat.responses.embeddings
     language: python,typescript
     method: POST

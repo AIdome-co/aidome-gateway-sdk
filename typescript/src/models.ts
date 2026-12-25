@@ -21,6 +21,12 @@ export interface ModelInfo {
   readonly ownedBy?: string;
   readonly pricing?: ModelPricing;
   readonly supportedParameters?: readonly string[];
+  /** Limits and input types, when the gateway states them. Absent means unknown. */
+  readonly contextLength?: number;
+  readonly maxInputTokens?: number;
+  readonly maxOutputTokens?: number;
+  readonly inputModalities?: readonly string[];
+  readonly outputModalities?: readonly string[];
   readonly extra: Readonly<Record<string, ModelJSON>>;
 }
 
@@ -112,6 +118,28 @@ function numberField(value: unknown, field: string): number | undefined {
   return value;
 }
 
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function stringArray(value: unknown): readonly string[] | undefined {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+    ? Object.freeze([...value] as string[]) : undefined;
+}
+
+function limitFields(item: Record<string, unknown>): Partial<ModelInfo> {
+  const architecture = typeof item.architecture === "object" && item.architecture !== null
+    ? item.architecture as Record<string, unknown> : {};
+  const fields = {
+    contextLength: positiveInteger(item.context_length),
+    maxInputTokens: positiveInteger(item.max_input_tokens),
+    maxOutputTokens: positiveInteger(item.max_output_tokens),
+    inputModalities: stringArray(architecture.input_modalities),
+    outputModalities: stringArray(architecture.output_modalities),
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, field]) => field !== undefined)) as Partial<ModelInfo>;
+}
+
 function parseModelItem(value: unknown): ModelInfo {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ProtocolError("Gateway model item was not an object", { code: "invalid_model" });
@@ -167,6 +195,7 @@ function parseModelItem(value: unknown): ModelInfo {
     id: item.id, object: "model", ...(typeof item.created === "number" ? { created: item.created } : {}),
     ...(typeof item.owned_by === "string" ? { ownedBy: item.owned_by } : {}), ...(pricing ? { pricing } : {}),
     ...(Array.isArray(item.supported_parameters) ? { supportedParameters: Object.freeze([...item.supported_parameters] as string[]) } : {}),
+    ...limitFields(item),
     extra,
   });
 }

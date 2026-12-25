@@ -4,7 +4,7 @@ Checked against the AIdome Core main branch of 2026-12-20 (after Core v3.26.0). 
 
 | Core route group | SDK support | Evidence |
 |---|---|---|
-| `/v1/models`, `/v1/models/{model_id}`, `/v1/model/info` | Typed list/retrieve, optional pricing and supported parameters, LiteLLM model info and per-token costs | Source + synthetic fixture |
+| `/v1/models`, `/v1/models/{model_id}`, `/v1/model/info` | Typed list/retrieve, optional limits, input/output types, pricing and supported parameters, LiteLLM model info and per-token costs | Source + synthetic fixture |
 | `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings` | Official OpenAI SDK interfaces; SDK retries disabled | Source + synthetic native-client tests |
 | `/v1/messages` | Official Anthropic Messages client | Source + synthetic native-client tests |
 | `/v1/rerank`, `/v1/fim/completions` | Narrow typed methods; FIM SSE and cancellation supported | Source + synthetic fixtures |
