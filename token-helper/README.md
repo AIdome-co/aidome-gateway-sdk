@@ -60,7 +60,7 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
 | Tool | File it writes | What it keeps |
 |---|---|---|
 | Codex | `$CODEX_HOME/config.toml`, else `~/.codex/config.toml` | Your other settings; AIdome becomes the default `model_provider` |
-| OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider, and sets `model` |
+| OpenCode 2.x | `opencode.json` (or an existing `opencode.jsonc`) in `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` | Your other settings; adds the `aidome` identity and provider, and sets `model`. Models you added to that provider stay |
 | Goose | `custom_providers/aidome.json` in `~/.config/goose`, `%APPDATA%\Block\goose\config` on Windows, or `$GOOSE_PATH_ROOT/config` | Its own file |
 | Hermes | `config.yaml` in `$HERMES_HOME`, else `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows | Your other settings and providers; adds or replaces `aidome` |
 | Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` (`%USERPROFILE%\.claude` on Windows) | Your other settings; sets `apiKeyHelper`, `env.ANTHROPIC_BASE_URL` and `model` |
@@ -75,9 +75,11 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
 - Codex, OpenCode and Claude Code start with `<model-id>`. Goose and Hermes
   get an `aidome` provider with that model, and keep the default they have
   until you choose it.
-- Set up OpenCode before this version? Run `aidome-token setup` again: the
-  command it wrote left out when the token expires, so OpenCode could keep
-  using an expired one for a few minutes.
+- Set up OpenCode before this version? Run `aidome-token setup` again. The
+  first `opencode run` failed with "Model unavailable", or used a model from
+  another provider, because OpenCode chose the model before the list arrived
+  from the server. The command also left out when the token expires, so
+  OpenCode could keep using an expired one for a few minutes.
 - `--tool codex` (repeatable) sets up only the tools you name.
   `--no-sign-in` writes the settings without signing in, for a script that
   runs before the user does, such as an MDM login script.
@@ -333,7 +335,9 @@ aidome-token setup --server https://<your-aidome-server> --model <model-id> \
 
 Google sign-in also needs the client secret of the Google OAuth client, which
 the server never publishes. Your AIdome admin gives it to you; set it in
-`AIDOME_TOKEN_CLIENT_SECRET`.
+`AIDOME_TOKEN_CLIENT_SECRET`, in your profile and not only in one terminal. A
+tool that starts without it can't renew the token, and may only say that the
+command failed.
 
 ## What it trusts
 

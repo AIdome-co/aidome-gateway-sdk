@@ -114,6 +114,39 @@ def test_opencode_merges_into_the_global_config(tmp_path):
     assert provider["package"] == "@opencode/ai/providers/openai-compatible"
 
 
+def test_opencode_lists_the_chosen_model(tmp_path):
+    """OpenCode picks the model before the list from the server arrives."""
+    m = machine(tmp_path)
+    path = configure.opencode(m, SERVER, "openai/gpt-x", RAW)
+    provider = json.loads(path.read_text())["providers"]["aidome"]
+    assert provider["models"] == {"openai/gpt-x": {}}
+    assert provider["discovery"] == {"format": "openrouter", "path": "/v1/models"}
+
+
+def test_opencode_run_again_keeps_the_models_already_there(tmp_path):
+    m = machine(tmp_path)
+    path = configure.opencode(m, SERVER, "m1", RAW)
+    doc = json.loads(path.read_text())
+    doc["providers"]["aidome"]["models"]["m1"] = {"name": "My model"}
+    path.write_text(json.dumps(doc))
+    for model in ("m2", "m1"):
+        configure.opencode(m, SERVER, model, RAW)
+        doc = json.loads(path.read_text())
+        assert doc["model"] == f"aidome/{model}"
+        assert doc["providers"]["aidome"]["models"] == {"m1": {"name": "My model"}, "m2": {}}
+
+
+@pytest.mark.parametrize("old", ["x", {}, {"models": None}, {"models": ["m1"]}])
+def test_opencode_replaces_models_it_cannot_read(tmp_path, old):
+    m = machine(tmp_path)
+    path = m.home / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"providers": {"aidome": old}}))
+    configure.opencode(m, SERVER, "m", RAW)
+    assert json.loads(path.read_text())["providers"]["aidome"]["models"] == {"m": {}}
+    assert backups(path)
+
+
 def test_opencode_uses_an_existing_jsonc_and_xdg(tmp_path):
     xdg = tmp_path / "xdg"
     path = xdg / "opencode" / "opencode.jsonc"
@@ -532,21 +565,22 @@ def test_setup_exit_code_when_one_tool_fails(tmp_path):
     assert "!! opencode" in out
 
 
-def test_setup_google_without_secret_warns(tmp_path):
+def test_setup_says_the_tools_need_the_google_secret(tmp_path):
+    """Setting it only in this terminal leaves the tools without it."""
+    name = "AIDOME_TOKEN_CLIENT_SECRET"
+    basic = ["--server", SERVER, "--model", "m"]
     argv = [
-        "--server",
-        SERVER,
-        "--model",
-        "m",
+        *basic,
         "--issuer",
         "https://accounts.google.com",
         "--client-id",
         "abc.apps.googleusercontent.com",
     ]
-    _, _, _, err, _ = run_setup(tmp_path, argv)
-    assert "AIDOME_TOKEN_CLIENT_SECRET" in err
-    _, _, _, err, _ = run_setup(tmp_path, argv, env={"AIDOME_TOKEN_CLIENT_SECRET": "s"})
-    assert "AIDOME_TOKEN_CLIENT_SECRET" not in err
+    for args, env in ((argv, {}), (argv, {name: "s"}), (basic, {name: "s"})):
+        _, _, _, err, _ = run_setup(tmp_path, args, env=env)
+        assert f"set {name} in your profile" in err
+    _, _, _, err, _ = run_setup(tmp_path, basic)
+    assert name not in err
 
 
 def test_setup_refuses_plain_http(tmp_path):
