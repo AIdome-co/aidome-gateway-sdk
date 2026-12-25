@@ -274,6 +274,40 @@ this was checked against. OpenCode 1.x has no `identities`: use
 `opencode auth login` above, which works only for an identity provider the
 server lists.
 
+## When the server's certificate is not trusted
+
+A test server often has a self-signed certificate, or one from a private CA. The
+helper then stops with `CERTIFICATE_VERIFY_FAILED`.
+
+**The best fix** is a certificate from a public CA on the server: every tool trusts it
+as it is. With a private CA, install its certificate on the machine. On macOS Python does
+not read the Keychain, so also point `SSL_CERT_FILE` at a PEM file with your CA and the
+public ones.
+
+**For a test server**, `--insecure-skip-tls-verify` skips the check. `setup` also adds it
+to the command it writes for each tool:
+
+```sh
+aidome-token setup --server https://<your-aidome-server> --model <model-id> \
+  --insecure-skip-tls-verify
+```
+
+- **It covers the AIdome server only.** The identity provider, and any other host the
+  server redirects to, is still checked. A Keycloak on the AIdome server's own address
+  counts as the server.
+- **Do not use it in production.** Anyone on the network can then pose as the server and
+  choose the sign-in page you see. The helper prints a warning on every run.
+- **It does not cover your coding tools.** They connect to the server themselves and
+  refuse it until they trust its certificate:
+
+| Tool | Where it looks for your CA certificate |
+|---|---|
+| Codex | The system certificate store, or the PEM file in `CODEX_CA_CERTIFICATE` |
+| OpenCode 2.x | Not the system store: the PEM file in `NODE_EXTRA_CA_CERTS` (`opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then `opencode service restart`) |
+| Goose | The system certificate store |
+| Hermes | The system certificate store, or `ssl_ca_cert: <pem>` on the `aidome` provider |
+| Claude Code | The system certificate store, or the PEM file in `NODE_EXTRA_CA_CERTS` |
+
 ## Options
 
 | Option | Meaning |
@@ -286,9 +320,10 @@ server lists.
 | `--username UPN` | Entra ID only: which cached account to use when you have several, and the account to suggest in the browser. |
 | `--device-code` | Sign in with a code entered in a browser on any device, instead of opening one here. The default where no browser can be opened: over SSH, or on Linux without a display. |
 | `--logout` | Forget the cached sign-in for that issuer and client. |
+| `--insecure-skip-tls-verify` | For test servers: do not check the TLS certificate of `--server` ([see above](#when-the-servers-certificate-is-not-trusted)). |
 
-`aidome-token setup` takes `--server`, `--issuer`, `--client-id` and `--scopes`
-as above, plus:
+`aidome-token setup` takes `--server`, `--issuer`, `--client-id`, `--scopes` and
+`--insecure-skip-tls-verify` as above, plus:
 
 | Option | Meaning |
 |---|---|
@@ -327,6 +362,8 @@ the server never publishes. Your AIdome admin gives it to you; set it in
   `state`, ignores a redirect with any other `state`, refuses an answer whose
   `iss` names another issuer, and never logs or shows the code.
 - It refuses a plain `http` AIdome server except for `localhost`.
+- It checks every TLS certificate. `--insecure-skip-tls-verify` turns that off for the
+  AIdome server's own origin, and for nothing else.
 
 ## Token cache
 
