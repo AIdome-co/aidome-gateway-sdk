@@ -133,7 +133,8 @@ def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
 # The global config: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode, on every
 # platform. OpenCode 1.x has no command identity. It keeps a token that comes without
 # an expiry for five minutes, past the end of a short one, so its command asks for
-# --format json.
+# --format json. It picks the model before the list from discovery arrives, so the
+# chosen model is also written under models; the list is added to it.
 
 
 def opencode(machine: Machine, server: str, model: str, args: list[str]) -> Path:
@@ -161,6 +162,9 @@ def opencode(machine: Machine, server: str, model: str, args: list[str]) -> Path
     if not isinstance(identities, dict) or not isinstance(providers, dict):
         raise SetupError(f"{path} has identities or providers that is not a JSON object")
     doc.setdefault("$schema", "https://opencode.ai/config.json")
+    old = providers.get("aidome")
+    models = old.get("models") if isinstance(old, dict) else None
+    models = models if isinstance(models, dict) else {}
     doc["model"] = f"aidome/{model}"
     identities["aidome"] = {
         "type": "command",
@@ -172,6 +176,7 @@ def opencode(machine: Machine, server: str, model: str, args: list[str]) -> Path
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": server + "/v1"},
         "discovery": {"format": "openrouter", "path": "/v1/models"},
+        "models": {model: {}, **models},
         "identity": "aidome",
     }
     _write(machine, path, json.dumps(doc, indent=2) + "\n")

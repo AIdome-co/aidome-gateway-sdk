@@ -692,13 +692,14 @@ def setup_main(
     marks = {"done": "ok", "skipped": "--", "failed": "!!"}
     for r in results:
         print(f"  {marks[r.status]} {r.tool:9} {r.detail}", file=stdout)
-    if args.issuer and "accounts.google.com" in args.issuer:
-        if not machine.environ.get(oidc.CLIENT_SECRET_ENV):
-            print(
-                f"aidome-token: set {oidc.CLIENT_SECRET_ENV} in your profile; Google needs it "
-                "to renew the token.",
-                file=stderr,
-            )
+    google = bool(args.issuer) and provider_for(args.issuer.strip().rstrip("/")) == "google"
+    if google or machine.environ.get(oidc.CLIENT_SECRET_ENV):
+        # A tool that starts without it only says that the command failed.
+        print(
+            f"aidome-token: set {oidc.CLIENT_SECRET_ENV} in your profile, not only in this "
+            "terminal. Your tools need it to renew the token with Google.",
+            file=stderr,
+        )
     if not any(r.status == "done" for r in results):
         print("aidome-token: no tool was set up.", file=stderr)
         return 1
