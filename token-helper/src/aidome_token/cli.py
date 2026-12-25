@@ -29,10 +29,12 @@ Goose, Hermes and Claude Code settings that run this command (see ``configure``)
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -46,6 +48,7 @@ from aidome_token import configure, loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 CACHE_FILE_NAME = "msal_token_cache.bin"
+INSECURE_FLAG = "--insecure-skip-tls-verify"  # the name kubectl and kubelogin use
 
 # Public-cloud and sovereign-cloud Entra sign-in hosts.
 ENTRA_LOGIN_HOSTS = frozenset(
@@ -90,7 +93,14 @@ def fetch_discovery(base: str, opener: Callable[..., Any]) -> dict[str, Any]:
         raise SignInError(f"{base}{DISCOVERY_PATH} answered HTTP {exc.code}.") from None
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
-        raise SignInError(f"Could not reach {base}: {reason}.") from None
+        hint = ""
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            hint = (
+                " This machine does not trust the certificate. Install its CA certificate "
+                f"here or, for a test server, pass {INSECURE_FLAG} to skip the check for "
+                f"{base} only."
+            )
+        raise SignInError(f"Could not reach {base}: {reason}.{hint}") from None
     except ValueError:
         raise SignInError(f"{base}{DISCOVERY_PATH} is not a JSON discovery document.") from None
     if not isinstance(doc, dict):
@@ -101,6 +111,24 @@ def fetch_discovery(base: str, opener: Callable[..., Any]) -> dict[str, Any]:
 def _origin(url: str) -> tuple[str, str, int | None]:
     parsed = urlparse(url)
     return parsed.scheme, (parsed.hostname or "").lower(), parsed.port
+
+
+def insecure_opener(base: str) -> Callable[..., Any]:
+    """``urlopen`` without the TLS certificate check for the server at ``base``.
+
+    Any other origin, such as the identity provider or one ``base`` redirects
+    to, is still checked.
+    """
+    unchecked = ssl.create_default_context()
+    unchecked.check_hostname = False
+    unchecked.verify_mode = ssl.CERT_NONE
+
+    class Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+            context = unchecked if _origin(req.full_url) == _origin(base) else None
+            return self.do_open(http.client.HTTPSConnection, req, context=context)
+
+    return urllib.request.build_opener(Handler()).open
 
 
 def oauth_client_target(profile: Any) -> dict[str, Any] | None:
@@ -440,6 +468,15 @@ def build_persistence(path: str, stderr: TextIO, extensions: Any = None) -> Any:
 AppFactory = Callable[[str, str], Any]
 
 
+def _add_insecure_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        INSECURE_FLAG,
+        action="store_true",
+        help="For test servers: do not check the TLS certificate of --server. Anyone on the "
+        "network can then pose as it. The identity provider's certificate is still checked.",
+    )
+
+
 def _default_app_factory(stderr: TextIO) -> AppFactory:
     def factory(client_id: str, authority: str) -> Any:
         import msal
@@ -497,6 +534,7 @@ def _parser() -> argparse.ArgumentParser:
         "(the default where no browser can be opened, such as over SSH).",
     )
     parser.add_argument("--logout", action="store_true", help="Forget the cached sign-in.")
+    _add_insecure_flag(parser)
     return parser
 
 
@@ -536,8 +574,14 @@ def main(
         if not args.server:
             raise SignInError("--server is required (or set AIDOME_SERVER).")
         base = _server_base(args.server)
-        doc = fetch_discovery(base, opener or urllib.request.urlopen)
-        doc = with_oauth_client(base, doc, opener or urllib.request.urlopen, stderr)
+        if args.insecure_skip_tls_verify:
+            print(
+                f"aidome-token: warning: not checking the TLS certificate of {base}.", file=stderr
+            )
+            opener = opener or insecure_opener(base)
+        opener = opener or urllib.request.urlopen
+        doc = fetch_discovery(base, opener)
+        doc = with_oauth_client(base, doc, opener, stderr)
         target = select_target(base, doc, args.issuer, args.client_id, parse_scopes(args.scopes))
         client_id = str(target.get("client_id") or args.client_id or "").strip()
         if not client_id:
@@ -602,6 +646,7 @@ def _setup_parser() -> argparse.ArgumentParser:
         help="Write the settings without signing in first (for scripts that run before "
         "the user signs in, such as MDM).",
     )
+    _add_insecure_flag(parser)
     return parser
 
 
@@ -631,6 +676,8 @@ def setup_main(
     ):
         if value:
             helper += [flag, value]
+    if args.insecure_skip_tls_verify:
+        helper.append(INSECURE_FLAG)
     helper += ["--format", "raw"]
 
     if not args.no_sign_in:
@@ -655,6 +702,12 @@ def setup_main(
     if not any(r.status == "done" for r in results):
         print("aidome-token: no tool was set up.", file=stderr)
         return 1
+    if args.insecure_skip_tls_verify:
+        print(
+            f"aidome-token: {INSECURE_FLAG} covers aidome-token only. Your tools connect to "
+            f"{base} themselves and refuse it until they trust its certificate.",
+            file=stderr,
+        )
     return 1 if any(r.status == "failed" for r in results) else 0
 
 
@@ -682,7 +735,7 @@ def _sign_in_oidc(
     target: dict[str, Any],
     client_id: str,
     args: argparse.Namespace,
-    opener: Callable[..., Any] | None,
+    opener: Callable[..., Any],
     store: oidc.TokenStore | None,
     sleep: Callable[[float], None],
     stdout: TextIO,
@@ -696,7 +749,7 @@ def _sign_in_oidc(
         result = oidc.sign_in(
             target,
             client_id,
-            opener=opener or urllib.request.urlopen,
+            opener=opener,
             store=store,
             stderr=stderr,
             client_secret=os.environ.get(oidc.CLIENT_SECRET_ENV) or None,
