@@ -798,6 +798,8 @@ def setup_main(
         args.tool = args.tool or ["codex"]
         if set(args.tool) != {"codex"}:
             parser.error("--own-login works with codex only.")
+        if args.model:
+            parser.error("--own-login takes no --model: Codex uses those of your ChatGPT plan.")
     elif not args.model:
         parser.error("--model is required.")
     try:

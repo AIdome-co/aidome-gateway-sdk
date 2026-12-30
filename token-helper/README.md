@@ -223,9 +223,9 @@ codex login      # with your company ChatGPT account
 aidome-token setup --server https://<your-aidome-server> --own-login
 ```
 
-This writes `~/.codex/config.toml` as `setup` does, with your ChatGPT login kept. Add
-`--model` to choose a model from your ChatGPT plan; without it Codex keeps the one it
-has. Checked with Codex CLI 0.180.0.
+This writes `~/.codex/config.toml` as `setup` does, with your ChatGPT login kept. It
+removes `model` from the file, because Codex then uses the models of your ChatGPT plan
+and rejects other names. Checked with Codex CLI 0.180.0.
 
 ### GitHub Copilot
 

@@ -660,7 +660,8 @@ def test_codex_with_the_users_own_login(tmp_path):
     configure.codex(m, SERVER, "m1", RAW)
     path = configure.codex(m, SERVER, "", RAW, own_login=True)
     doc = tomllib.loads(path.read_text())
-    assert (doc["model_provider"], doc["model"]) == ("aidome", "m1")
+    assert doc["model_provider"] == "aidome"
+    assert "model" not in doc
     assert doc["model_providers"]["aidome"] == {
         "name": "AIdome",
         "base_url": "https://aidome.example.com/v1",
@@ -684,7 +685,9 @@ def test_setup_own_login_changes_codex_only(tmp_path):
     assert "requires_openai_auth = true" in (m.home / ".codex" / "config.toml").read_text()
 
 
-@pytest.mark.parametrize("argv", [["--own-login", "--tool", "goose"], []])
-def test_setup_own_login_and_model_go_together(tmp_path, argv):
+@pytest.mark.parametrize(
+    "argv", [["--own-login", "--tool", "goose"], ["--own-login", "--model", "m"], []]
+)
+def test_setup_refuses_flags_that_do_not_go_together(tmp_path, argv):
     with pytest.raises(SystemExit):
         run_setup(tmp_path, ["--server", SERVER, *argv])

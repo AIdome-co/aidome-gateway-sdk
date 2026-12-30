@@ -109,10 +109,9 @@ def codex(
     machine: Machine, server: str, model: str, args: list[str], own_login: bool = False
 ) -> Path:
     """With ``own_login``, Codex keeps its ChatGPT login as ``Authorization`` and
-    sends the helper's token in ``X-AIdome-Token``. Without a ``model`` it keeps
-    the one it has."""
+    sends the helper's token in ``X-AIdome-Token``. Codex then chooses the model
+    from the ChatGPT plan and rejects other names, so none is written or kept."""
     path = (machine.env_path("CODEX_HOME") or machine.home / ".codex") / "config.toml"
-    replaced = r"\s*(model|model_provider)\s*=" if model else r"\s*model_provider\s*="
     kept: list[str] = []
     top = True
     skip = False
@@ -122,13 +121,13 @@ def codex(
             top = False
             name = header.group(1).replace('"', "")
             skip = name == "model_providers.aidome" or name.startswith("model_providers.aidome.")
-        if skip or (top and re.match(replaced, line)):
+        if skip or (top and re.match(r"\s*(model|model_provider)\s*=", line)):
             continue
         kept.append(line)
     rest = "\n".join(kept).strip("\n")
     text = (
         'model_provider = "aidome"\n'
-        + (f"model = {json.dumps(model)}\n" if model else "")
+        + (f"model = {json.dumps(model)}\n" if not own_login else "")
         + (f"{rest}\n" if rest else "")
         + "\n[model_providers.aidome]\n"
         'name = "AIdome"\n'
