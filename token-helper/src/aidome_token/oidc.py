@@ -52,6 +52,9 @@ class OIDCError(Exception):
     """A failure to report on stderr; never carries a token."""
 
 
+SIGN_IN_ENDED = "You have to sign in again. Run aidome-token in a terminal."
+
+
 def check_issuer(provider: str, issuer: str) -> str:
     """The issuer, refusing one that cannot belong to ``provider``."""
     issuer = (issuer or "").strip().rstrip("/")
@@ -286,11 +289,13 @@ def sign_in(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] | None = None,
     browser: loopback.Browser | None = None,
+    prompt: bool = True,
 ) -> dict[str, Any] | None:
     """``{"token", "expires_on"}`` for the gateway, or None after a logout.
 
     With a ``browser``, a new sign-in happens there; without one, or when the
-    provider or the redirect port rules it out, with a device code.
+    provider or the redirect port rules it out, with a device code. Without
+    ``prompt`` it fails instead.
     """
     clock = clock or time.time
     provider = str(target.get("provider") or "")
@@ -327,6 +332,8 @@ def sign_in(
         body = _post(opener, endpoints["token_endpoint"], form)
         if body.get("error") or not body.get(kind):
             body = {}  # the session ended, or the refresh carries no token of this kind
+    if not body and not prompt:
+        raise OIDCError(SIGN_IN_ENDED)
     if not body and browser and provider != "google" and "authorization_endpoint" in endpoints:
         try:
             # A server-registered client names its callback port; others use ours.

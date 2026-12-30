@@ -209,6 +209,60 @@ The base URL has no `/v1`; Claude Code adds `/v1/messages`.
 If you are also signed in to claude.ai, Claude Code warns that two credentials
 are set; run `/logout` in Claude Code to use the gateway.
 
+## Keep your own subscription login
+
+Codex and GitHub Copilot can go through AIdome and still use your company's ChatGPT or
+Copilot plan instead of an API key. The tool keeps its own login, and your AIdome token
+travels next to it in the `X-AIdome-Token` header. The gateway does not store the login.
+**Your AIdome admin has to turn this on for each tool first.**
+
+### Codex
+
+```sh
+codex login      # with your company ChatGPT account
+aidome-token setup --server https://<your-aidome-server> --own-login
+```
+
+This writes `~/.codex/config.toml` as `setup` does, with your ChatGPT login kept. Add
+`--model` to choose a model from your ChatGPT plan; without it Codex keeps the one it
+has. Checked with Codex CLI 0.180.0.
+
+### GitHub Copilot
+
+Copilot cannot add a header, so a small server on your computer does it:
+
+```sh
+aidome-token copilot --server https://<your-aidome-server>
+```
+
+It signs you in, then runs until you stop it. Your IT team points Copilot at it in
+Copilot's managed settings, a file only an administrator can write:
+
+| System | File |
+|---|---|
+| Windows | `%ProgramFiles%\GitHubCopilot\managed-settings.json` |
+| macOS | `/Library/Application Support/GitHubCopilot/managed-settings.json` |
+| Linux | `/etc/github-copilot/managed-settings.json` |
+
+```json
+{ "copilotInferenceUrl": "http://127.0.0.1:18193/copilot" }
+```
+
+- **Start it when the user signs in to the computer, as that user.** As a system service
+  it would have another user's sign-in, or none. While it is not running, Copilot cannot
+  answer.
+- **Use it on computers with one user.** It listens on `127.0.0.1` only, but every
+  program on the computer can reach that address, other users' programs too. A request
+  through it counts as yours in AIdome.
+- It passes on three paths to your AIdome server and nothing else. It follows no
+  redirect, refuses requests from web pages, and logs and stores nothing.
+- When your sign-in ends, Copilot shows the command to run. Copilot works again after
+  it, without a restart.
+- `--port` changes the port. `--issuer`, `--client-id`, `--scopes` and
+  `--insecure-skip-tls-verify` work as [below](#options).
+- Checked with Copilot CLI 1.0.129, not with VS Code or the Copilot app. GitHub does not
+  list this setting in its reference, so test it again before you update Copilot.
+
 ## When the server does not list your identity provider
 
 The server lists the identity providers it offers sign-in for in its discovery
@@ -315,7 +369,8 @@ aidome-token setup --server https://<your-aidome-server> --model <model-id> \
 | Option | Meaning |
 |---|---|
 | `--server URL` | Your AIdome server. You can set `AIDOME_SERVER` instead. |
-| `--format raw\|json` | `raw` (default): the token alone. `json`: `access_token`, the same value as `token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). |
+| `--format raw\|json\|headers` | `raw` (default): the token alone. `json`: `access_token`, the same value as `token`, `token_type`, `expires_on` (Unix time), `expires_in` (seconds left) and `expires_at` (ISO 8601, UTC). `headers`: `{"X-AIdome-Token": "<token>"}`, for a tool that reads extra request headers from a command. |
+| `--no-prompt` | Fail when you have to sign in again, instead of opening a browser or showing a code. For a command that runs in the background. |
 | `--issuer URL` | Which issuer to use when the server offers several, or, with `--client-id`, one it does not list ([see above](#when-the-server-does-not-list-your-identity-provider)). |
 | `--client-id ID` | The application (client) ID to sign in as, when the server does not name one. |
 | `--scopes LIST` | For an issuer the server does not list: the scopes to request, separated by spaces or commas. |
@@ -329,8 +384,9 @@ aidome-token setup --server https://<your-aidome-server> --model <model-id> \
 
 | Option | Meaning |
 |---|---|
-| `--model ID` | Required. The default model in Codex, OpenCode and Claude Code, and the model of the `aidome` provider in Goose and Hermes. |
+| `--model ID` | Required without `--own-login`. The default model in Codex, OpenCode and Claude Code, and the model of the `aidome` provider in Goose and Hermes. |
 | `--tool NAME` | `codex`, `opencode`, `goose`, `hermes` or `claude`; repeat for several. Default: every one installed. |
+| `--own-login` | Codex only: keep your ChatGPT login ([see above](#keep-your-own-subscription-login)). |
 | `--no-sign-in` | Write the settings without signing in first. |
 
 Google sign-in also needs the client secret of the Google OAuth client, which

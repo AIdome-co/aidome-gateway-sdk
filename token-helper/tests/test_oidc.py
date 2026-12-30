@@ -280,6 +280,21 @@ def test_an_ended_session_falls_back_to_a_device_code(clock):
     ]
 
 
+def test_an_ended_session_fails_at_once_with_no_prompt(clock):
+    store = oidc.TokenStore(Persistence())
+    store.put(
+        f"{KEYCLOAK}|{CLIENT}", {"token": "old", "expires_on": NOW - 1, "refresh_token": "rt"}
+    )
+    idp = Idp(discovery(entry("keycloak", KEYCLOAK)), KEYCLOAK)
+    idp.token({"error": "invalid_grant"})
+
+    code, out, err = run(["--no-prompt"], idp, store, clock)
+
+    assert (code, out) == (1, "")
+    assert "sign in again" in err
+    assert [f["grant_type"] for f in idp.posts("/token")] == ["refresh_token"]
+
+
 def test_a_refresh_without_an_id_token_signs_in_again_for_google(clock, monkeypatch):
     monkeypatch.setenv(oidc.CLIENT_SECRET_ENV, "s")
     store = oidc.TokenStore(Persistence())

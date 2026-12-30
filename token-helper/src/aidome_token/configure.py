@@ -95,8 +95,24 @@ def _shell_command(machine: Machine, args: list[str]) -> str:
 # $CODEX_HOME/config.toml, else ~/.codex/config.toml, on every platform.
 
 
-def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+_CODEX_OWN_LOGIN = """\
+requires_openai_auth = true
+
+[model_providers.aidome.gateway_oauth]
+delivery = { kind = "header", name = "X-AIdome-Token" }
+
+[model_providers.aidome.gateway_oauth.credential_export]
+"""
+
+
+def codex(
+    machine: Machine, server: str, model: str, args: list[str], own_login: bool = False
+) -> Path:
+    """With ``own_login``, Codex keeps its ChatGPT login as ``Authorization`` and
+    sends the helper's token in ``X-AIdome-Token``. Without a ``model`` it keeps
+    the one it has."""
     path = (machine.env_path("CODEX_HOME") or machine.home / ".codex") / "config.toml"
+    replaced = r"\s*(model|model_provider)\s*=" if model else r"\s*model_provider\s*="
     kept: list[str] = []
     top = True
     skip = False
@@ -106,19 +122,20 @@ def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
             top = False
             name = header.group(1).replace('"', "")
             skip = name == "model_providers.aidome" or name.startswith("model_providers.aidome.")
-        if skip or (top and re.match(r"\s*(model|model_provider)\s*=", line)):
+        if skip or (top and re.match(replaced, line)):
             continue
         kept.append(line)
     rest = "\n".join(kept).strip("\n")
     text = (
-        f'model_provider = "aidome"\nmodel = {json.dumps(model)}\n'
+        'model_provider = "aidome"\n'
+        + (f"model = {json.dumps(model)}\n" if model else "")
         + (f"{rest}\n" if rest else "")
         + "\n[model_providers.aidome]\n"
         'name = "AIdome"\n'
         f"base_url = {json.dumps(server + '/v1')}\n"
-        'wire_api = "responses"\n\n'
-        "[model_providers.aidome.auth]\n"
-        f"command = {json.dumps(HELPER)}\n"
+        'wire_api = "responses"\n'
+        + (_CODEX_OWN_LOGIN if own_login else "\n[model_providers.aidome.auth]\n")
+        + f"command = {json.dumps(HELPER)}\n"
         f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
     )
     try:
@@ -314,15 +331,22 @@ def configure(
     model: str,
     helper_args: list[str],
     tools: Sequence[str] | None = None,
+    own_login: bool = False,
 ) -> list[Result]:
-    """Write each tool's settings. Without ``tools``, every installed one."""
+    """Write each tool's settings. Without ``tools``, every installed one.
+
+    ``own_login`` is for Codex only.
+    """
     results = []
     for tool in tools or TOOLS:
         if not tools and not machine.which(tool):
             results.append(Result(tool, "skipped", "not installed"))
             continue
         try:
-            path = WRITERS[tool](machine, server, model, helper_args)
+            if own_login:
+                path = codex(machine, server, model, helper_args, own_login=True)
+            else:
+                path = WRITERS[tool](machine, server, model, helper_args)
         except (SetupError, OSError) as exc:
             results.append(Result(tool, "failed", str(exc)))
         else:

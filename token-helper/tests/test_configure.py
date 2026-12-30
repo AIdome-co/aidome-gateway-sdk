@@ -650,3 +650,41 @@ def test_main_setup_signs_in_without_printing_or_writing_the_token(tmp_path):
     written = [p for p in m.home.rglob("*") if p.is_file()]
     assert len(written) == 5
     assert not any("eyJ" in p.read_text() for p in written)
+
+
+# --- the user's own ChatGPT login ------------------------------------------------------
+
+
+def test_codex_with_the_users_own_login(tmp_path):
+    m = machine(tmp_path)
+    configure.codex(m, SERVER, "m1", RAW)
+    path = configure.codex(m, SERVER, "", RAW, own_login=True)
+    doc = tomllib.loads(path.read_text())
+    assert (doc["model_provider"], doc["model"]) == ("aidome", "m1")
+    assert doc["model_providers"]["aidome"] == {
+        "name": "AIdome",
+        "base_url": "https://aidome.example.com/v1",
+        "wire_api": "responses",
+        "requires_openai_auth": True,
+        "gateway_oauth": {
+            "delivery": {"kind": "header", "name": "X-AIdome-Token"},
+            "credential_export": {"command": "aidome-token", "args": RAW},
+        },
+    }
+    # And back to the AIdome token as the only login.
+    doc = tomllib.loads(configure.codex(m, SERVER, "m1", RAW).read_text())
+    assert doc["model_providers"]["aidome"]["auth"] == {"command": "aidome-token", "args": RAW}
+    assert "requires_openai_auth" not in doc["model_providers"]["aidome"]
+
+
+def test_setup_own_login_changes_codex_only(tmp_path):
+    code, calls, out, _, m = run_setup(tmp_path, ["--server", SERVER, "--own-login"])
+    assert (code, calls) == (0, [RAW])
+    assert "codex" in out and "claude" not in out
+    assert "requires_openai_auth = true" in (m.home / ".codex" / "config.toml").read_text()
+
+
+@pytest.mark.parametrize("argv", [["--own-login", "--tool", "goose"], []])
+def test_setup_own_login_and_model_go_together(tmp_path, argv):
+    with pytest.raises(SystemExit):
+        run_setup(tmp_path, ["--server", SERVER, *argv])
