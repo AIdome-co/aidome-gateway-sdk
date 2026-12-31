@@ -658,7 +658,8 @@ def _setup_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        help="A model ID your AIdome administrator enabled. Required without --own-login.",
+        help="A model ID your AIdome administrator enabled. Required without --own-login. With "
+        "it, only Claude Code uses it: Codex takes its models from your ChatGPT plan.",
     )
     parser.add_argument("--issuer", help="Google Workspace, Okta or Keycloak: the issuer.")
     parser.add_argument("--client-id", help="Google Workspace, Okta or Keycloak: the client ID.")
@@ -672,8 +673,8 @@ def _setup_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--own-login",
         action="store_true",
-        help="Codex only: keep your ChatGPT login, so your company's ChatGPT plan pays, and "
-        "send the AIdome token next to it. Your administrator has to turn this on.",
+        help="Codex and Claude Code only: keep your ChatGPT or Claude login, so your company's "
+        "plan pays, and send the AIdome token next to it. Your administrator has to turn this on.",
     )
     parser.add_argument(
         "--no-sign-in",
@@ -795,13 +796,10 @@ def setup_main(
     if not args.server:
         parser.error("--server is required (or set AIDOME_SERVER).")
     if args.own_login:
-        args.tool = args.tool or ["codex"]
-        if set(args.tool) != {"codex"}:
-            parser.error("--own-login works with codex only.")
-        if args.model:
-            parser.error("--own-login takes no --model: Codex uses those of your ChatGPT plan.")
+        if set(args.tool or ()) - set(configure.OWN_LOGIN_TOOLS):
+            parser.error("--own-login works with codex and claude only.")
     elif not args.model:
-        parser.error("--model is required.")
+        parser.error("--model is required, except with --own-login.")
     try:
         base = _server_base(args.server)
     except SignInError as exc:
@@ -817,12 +815,24 @@ def setup_main(
             print("aidome-token: sign-in failed, so no tool was changed.", file=stderr)
             return 1
 
+    # The tools run it in the background, where nobody expects a browser to open.
+    background = [*helper, "--no-prompt"] if args.own_login else helper
     results = configure.configure(
-        machine, base, args.model or "", helper, args.tool, own_login=args.own_login
+        machine, base, args.model or "", background, args.tool, own_login=args.own_login
     )
     marks = {"done": "ok", "skipped": "--", "failed": "!!"}
     for r in results:
         print(f"  {marks[r.status]} {r.tool:9} {r.detail}", file=stdout)
+        if r.backup:
+            print(f"     {'':9} the old file is now {r.backup}", file=stdout)
+    if args.own_login and any(r.tool == "claude" and r.status == "done" for r in results):
+        for name in configure.CLAUDE_CREDENTIALS:
+            if machine.environ.get(name):
+                print(
+                    f"aidome-token: {name} is set in this terminal. Claude Code sends it in "
+                    "place of your Claude login, so remove it from your environment.",
+                    file=stderr,
+                )
     google = bool(args.issuer) and provider_for(args.issuer.strip().rstrip("/")) == "google"
     if google or machine.environ.get(oidc.CLIENT_SECRET_ENV):
         # A tool that starts without it only says that the command failed.

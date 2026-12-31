@@ -66,7 +66,8 @@ For Google Workspace, Okta or Keycloak, add `--issuer <issuer> --client-id
 | Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR`, else `~/.claude` (`%USERPROFILE%\.claude` on Windows) | Your other settings; sets `apiKeyHelper`, `env.ANTHROPIC_BASE_URL` and `model` |
 
 - Each changed file is first copied next to itself as
-  `<file>.aidome-backup-<time>`.
+  `<file>.aidome-backup-<time>`, and `setup` prints that name. A file that is
+  already right is not touched.
 - If sign-in fails, nothing is changed. A file it cannot edit safely (an
   `opencode.jsonc` or Claude Code `settings.json` with comments, a Hermes `providers` block on one line or
   not indented by two spaces, an unreadable `config.toml`, or any file that is
@@ -211,21 +212,42 @@ are set; run `/logout` in Claude Code to use the gateway.
 
 ## Keep your own subscription login
 
-Codex and GitHub Copilot can go through AIdome and still use your company's ChatGPT or
-Copilot plan instead of an API key. The tool keeps its own login, and your AIdome token
+Codex, Claude Code and GitHub Copilot can go through AIdome and still use your company's
+ChatGPT, Claude or Copilot plan instead of an API key. The tool keeps its own login, and your AIdome token
 travels next to it in the `X-AIdome-Token` header. The gateway does not store the login.
 **Your AIdome admin has to turn this on for each tool first.**
 
-### Codex
+### Codex and Claude Code
+
+Sign in to each tool with your company account (`codex login`, `claude auth login`), then
+run this once:
 
 ```sh
-codex login      # with your company ChatGPT account
 aidome-token setup --server https://<your-aidome-server> --own-login
 ```
 
-This writes `~/.codex/config.toml` as `setup` does, with your ChatGPT login kept. It
-removes `model` from the file, because Codex then uses the models of your ChatGPT plan
-and rejects other names. Checked with Codex CLI 0.180.0.
+It signs you in to AIdome if needed and sets up both tools, or the one you have installed.
+No file has to be edited by hand. `--tool codex` or `--tool claude` sets up one of them,
+even if it is not on your `PATH`.
+
+| Tool | What it writes |
+|---|---|
+| Codex | The `aidome` provider with your ChatGPT login kept. It removes `model`, because Codex then uses the models of your ChatGPT plan and rejects other names. Checked with Codex CLI 0.180.0. |
+| Claude Code 2.1.341 or later | `env.ANTHROPIC_BASE_URL`, and `customHeadersHelper` with the command below. An older version ignores that setting, and AIdome then refuses the request. |
+
+```sh
+aidome-token --server https://<your-aidome-server> --format headers --no-prompt
+```
+
+- Your other settings stay. A changed file is copied first and `setup` prints where. Run it
+  again at any time: a file that is already right is not touched.
+- `--issuer`, `--client-id` and `--scopes` are written into the settings, so the tools can
+  renew the token on their own. When your session ends, they fail instead of opening a
+  browser. Run `aidome-token` with the same flags in a terminal again.
+- Claude Code sends an `apiKeyHelper`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` in place
+  of your Claude login. `setup` does not remove them. It leaves the file as it was and tells
+  you which one to remove. If you used `setup` without `--own-login` before, that is the
+  `apiKeyHelper` it wrote.
 
 ### GitHub Copilot
 
@@ -384,9 +406,9 @@ aidome-token setup --server https://<your-aidome-server> --model <model-id> \
 
 | Option | Meaning |
 |---|---|
-| `--model ID` | Required without `--own-login`. The default model in Codex, OpenCode and Claude Code, and the model of the `aidome` provider in Goose and Hermes. |
+| `--model ID` | Required without `--own-login`; with it, only Claude Code uses it. The default model in Codex, OpenCode and Claude Code, and the model of the `aidome` provider in Goose and Hermes. |
 | `--tool NAME` | `codex`, `opencode`, `goose`, `hermes` or `claude`; repeat for several. Default: every one installed. |
-| `--own-login` | Codex only: keep your ChatGPT login ([see above](#keep-your-own-subscription-login)). |
+| `--own-login` | Codex and Claude Code only: keep your ChatGPT or Claude login ([see above](#keep-your-own-subscription-login)). |
 | `--no-sign-in` | Write the settings without signing in first. |
 
 Google sign-in also needs the client secret of the Google OAuth client, which
