@@ -244,6 +244,8 @@ aidome-token --server https://<your-aidome-server> --format headers --no-prompt
 - `--issuer`, `--client-id` and `--scopes` are written into the settings, so the tools can
   renew the token on their own. When your session ends, they fail instead of opening a
   browser. Run `aidome-token` with the same flags in a terminal again.
+- The sign-in is kept for each issuer and client. If you run `aidome-token` yourself, use
+  the same `--issuer` and `--client-id` as in the settings, or the tools will not find it.
 - Claude Code sends an `apiKeyHelper`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` in place
   of your Claude login. `setup` does not remove them. It leaves the file as it was and tells
   you which one to remove. If you used `setup` without `--own-login` before, that is the
