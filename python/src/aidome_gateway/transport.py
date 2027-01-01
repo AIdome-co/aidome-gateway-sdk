@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
-import json
 import random
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
@@ -14,6 +13,13 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from ._boundaries import (
+    InvalidJSONError,
+    check_declared_length,
+    decode_json,
+    limit_stream,
+    limit_stream_async,
+)
 from .auth import resolve_token
 from .config import GatewayConfig, MCPConfig
 from .errors import (
@@ -72,47 +78,14 @@ def _delay(
 
 
 def _read_limited(response: httpx.Response, max_bytes: int) -> bytes:
-    content_length = response.headers.get("content-length")
-    if content_length:
-        try:
-            if int(content_length) > max_bytes:
-                raise ProtocolError(
-                    "Gateway response exceeded the configured size limit", code="response_too_large"
-                )
-        except ValueError:
-            pass
-    chunks: list[bytes] = []
-    total = 0
-    for chunk in response.iter_bytes():
-        total += len(chunk)
-        if total > max_bytes:
-            raise ProtocolError(
-                "Gateway response exceeded the configured size limit", code="response_too_large"
-            )
-        chunks.append(chunk)
-    return b"".join(chunks)
+    check_declared_length(response.headers.get("content-length"), max_bytes)
+    return b"".join(limit_stream(response.iter_bytes(), max_bytes))
 
 
 async def _read_limited_async(response: httpx.Response, max_bytes: int) -> bytes:
-    content_length = response.headers.get("content-length")
-    if content_length:
-        try:
-            if int(content_length) > max_bytes:
-                raise ProtocolError(
-                    "Gateway response exceeded the configured size limit", code="response_too_large"
-                )
-        except ValueError:
-            pass
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in response.aiter_bytes():
-        total += len(chunk)
-        if total > max_bytes:
-            raise ProtocolError(
-                "Gateway response exceeded the configured size limit", code="response_too_large"
-            )
-        chunks.append(chunk)
-    return b"".join(chunks)
+    check_declared_length(response.headers.get("content-length"), max_bytes)
+    chunks = limit_stream_async(response.aiter_bytes(), max_bytes)
+    return b"".join([chunk async for chunk in chunks])
 
 
 def _decode_json(content: bytes, headers: Mapping[str, str]) -> Any:
@@ -121,8 +94,8 @@ def _decode_json(content: bytes, headers: Mapping[str, str]) -> Any:
     if content_type != "application/json" and not content_type.endswith("+json"):
         raise ProtocolError("Gateway returned a non-JSON response", code="unexpected_content_type")
     try:
-        return json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        return decode_json(content)
+    except InvalidJSONError:
         raise ProtocolError("Gateway returned malformed JSON", code="malformed_json") from None
 
 
@@ -132,10 +105,9 @@ def _response_body_for_error(content: bytes, headers: Mapping[str, str]) -> obje
     if "json" not in content_type:
         return None
     try:
-        parsed = json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        return decode_json(content)
+    except InvalidJSONError:
         return None
-    return parsed
 
 
 def _raise_http_error(
@@ -270,8 +242,8 @@ class JSONTransport:
                             if data == "[DONE]":
                                 return
                             try:
-                                yield json.loads(data)
-                            except json.JSONDecodeError:
+                                yield decode_json(data)
+                            except InvalidJSONError:
                                 raise ProtocolError(
                                     "Gateway returned malformed SSE JSON", code="malformed_json"
                                 ) from None
@@ -413,8 +385,8 @@ class AsyncJSONTransport:
                             if data == "[DONE]":
                                 return
                             try:
-                                yield json.loads(data)
-                            except json.JSONDecodeError:
+                                yield decode_json(data)
+                            except InvalidJSONError:
                                 raise ProtocolError(
                                     "Gateway returned malformed SSE JSON", code="malformed_json"
                                 ) from None
@@ -443,14 +415,7 @@ class _LimitedSyncStream(httpx.SyncByteStream):
         self._limit = limit
 
     def __iter__(self) -> Iterator[bytes]:
-        total = 0
-        for chunk in self._response.iter_bytes():
-            total += len(chunk)
-            if total > self._limit:
-                raise ProtocolError(
-                    "Gateway response exceeded the configured size limit", code="response_too_large"
-                )
-            yield chunk
+        return limit_stream(self._response.iter_bytes(), self._limit)
 
     def close(self) -> None:
         self._response.close()
@@ -461,15 +426,8 @@ class _LimitedAsyncStream(httpx.AsyncByteStream):
         self._response = response
         self._limit = limit
 
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        total = 0
-        async for chunk in self._response.aiter_bytes():
-            total += len(chunk)
-            if total > self._limit:
-                raise ProtocolError(
-                    "Gateway response exceeded the configured size limit", code="response_too_large"
-                )
-            yield chunk
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return limit_stream_async(self._response.aiter_bytes(), self._limit)
 
     async def aclose(self) -> None:
         await self._response.aclose()

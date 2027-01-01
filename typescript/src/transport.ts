@@ -1,4 +1,5 @@
 import { resolveToken } from "./auth.js";
+import { checkDeclaredLength, decodeJSON, limitStream } from "./boundaries.js";
 import type { GatewayConfig, MCPConfig, RetryPolicy } from "./config.js";
 import {
   GatewayTimeoutError,
@@ -48,7 +49,7 @@ async function redactErrorResponse(response: Response): Promise<Response> {
   const text = await response.text();
   let code: string | undefined;
   try {
-    const payload: unknown = text ? JSON.parse(text) : undefined;
+    const payload = decodeJSON(text);
     if (typeof payload === "object" && payload !== null && "error" in payload) {
       const error = (payload as { error?: unknown }).error;
       if (typeof error === "object" && error !== null && "code" in error) {
@@ -83,52 +84,18 @@ async function redactErrorResponse(response: Response): Promise<Response> {
 }
 
 async function boundedBody(response: Response, maxBytes: number, onDone: () => void): Promise<Response> {
-  const length = response.headers.get("content-length");
-  if (length && Number(length) > maxBytes) {
+  try {
+    checkDeclaredLength(response.headers.get("content-length"), maxBytes);
+  } catch (error) {
     await response.body?.cancel();
     onDone();
-    throw new ProtocolError("Gateway response exceeded the configured size limit", { code: "response_too_large" });
+    throw error;
   }
   if (!response.body) {
     onDone();
     return response;
   }
-  const reader = response.body.getReader();
-  let total = 0;
-  let released = false;
-  const release = (): void => {
-    if (!released) {
-      released = true;
-      onDone();
-    }
-  };
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await reader.read();
-        if (next.done) {
-          release();
-          controller.close();
-          return;
-        }
-        total += next.value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel();
-          release();
-          controller.error(new ProtocolError("Gateway response exceeded the configured size limit", { code: "response_too_large" }));
-          return;
-        }
-        controller.enqueue(next.value);
-      } catch (error) {
-        release();
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      await reader.cancel(reason);
-      release();
-    },
-  });
+  const stream = limitStream(response.body, maxBytes, onDone);
   return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
@@ -272,7 +239,7 @@ export class JSONTransport {
         let payload: unknown;
         if (contentType === "application/json" || contentType.endsWith("+json")) {
           try {
-            payload = content ? JSON.parse(content) as unknown : undefined;
+            payload = decodeJSON(content);
           } catch {
             throw new ProtocolError("Gateway returned malformed JSON", { code: "malformed_json", requestId: requestID });
           }
@@ -339,12 +306,9 @@ export class JSONTransport {
       reader = response.body.getReader();
       const decoder = new TextDecoder();
       let pending = "";
-      let bytes = 0;
       while (true) {
         const next = await reader.read();
         if (next.done) break;
-        bytes += next.value.byteLength;
-        if (bytes > this.config.maxResponseBytes) throw new ProtocolError("Gateway response exceeded the configured size limit", { code: "response_too_large" });
         pending += decoder.decode(next.value, { stream: true });
         let match: RegExpExecArray | null;
         while ((match = /\r?\n\r?\n/.exec(pending)) !== null) {
@@ -354,7 +318,7 @@ export class JSONTransport {
           const data = event.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
           if (!data) continue;
           if (data === "[DONE]") return;
-          try { yield JSON.parse(data) as unknown; } catch {
+          try { yield decodeJSON(data); } catch {
             throw new ProtocolError("Gateway returned malformed SSE JSON", { code: "malformed_json" });
           }
         }

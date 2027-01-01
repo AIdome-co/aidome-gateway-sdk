@@ -7,8 +7,9 @@ import math
 import ssl
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
+from ._boundaries import parse_base_url
 from .errors import ValidationError
 
 TokenProvider = Callable[[], str]
@@ -30,30 +31,14 @@ def _validate_url(
     allow_insecure_loopback: bool,
     verify_tls: bool | ssl.SSLContext,
 ) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValidationError("A Gateway base URL is required")
-    try:
-        parsed = urlsplit(value.strip())
-        hostname = parsed.hostname
-        _ = parsed.port
-    except ValueError:
-        raise ValidationError("Gateway base URL is invalid") from None
-    if parsed.scheme not in {"https", "http"} or not hostname:
-        raise ValidationError("Gateway base URL must be an absolute HTTP(S) URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValidationError("Gateway base URL must not include credentials")
-    if parsed.query or parsed.fragment:
-        raise ValidationError("Gateway base URL must not include a query or fragment")
-    if parsed.scheme == "http" and not (allow_insecure_loopback and _is_loopback(hostname)):
-        raise ValidationError("HTTP is permitted only for explicitly enabled loopback fixtures")
-    if verify_tls is False and not (allow_insecure_loopback and _is_loopback(hostname)):
-        raise ValidationError("TLS verification can be disabled only for loopback fixtures")
+    def check_transport(scheme: str, hostname: str) -> None:
+        loopback_allowed = allow_insecure_loopback and _is_loopback(hostname)
+        if scheme == "http" and not loopback_allowed:
+            raise ValidationError("HTTP is permitted only for explicitly enabled loopback fixtures")
+        if verify_tls is False and not loopback_allowed:
+            raise ValidationError("TLS verification can be disabled only for loopback fixtures")
 
-    decoded_path = unquote(parsed.path)
-    if any(segment in {".", ".."} for segment in decoded_path.split("/")):
-        raise ValidationError("Gateway base URL path must not contain traversal segments")
-    normalized_path = parsed.path.rstrip("/")
-    return urlunsplit((parsed.scheme, parsed.netloc, normalized_path, "", ""))
+    return parse_base_url(value, check_transport=check_transport)
 
 
 @dataclass(frozen=True, slots=True)
