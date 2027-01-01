@@ -164,17 +164,13 @@ test("lenient and deeply nested JSON is decoded", async () => {
 });
 
 test("unreadable successful responses fail with a protocol error", async () => {
-  for (const content of ["{", "{} x"]) {
+  for (const content of ["{", "{} x", invalidUTF8('"', '"')]) {
     await assert.rejects(reply(content), { name: "ProtocolError", message: "Gateway returned malformed JSON", code: "malformed_json" });
   }
   for (const content of ["", "\uFEFF"]) await assert.rejects(reply(content), { name: "ProtocolError", code: "empty_response" });
   for (const type of ["text/html", "application/jsonp"]) {
     await assert.rejects(reply("{}", 200, { "content-type": type }), { name: "ProtocolError", code: "unexpected_content_type" });
   }
-});
-
-test("successful responses with invalid UTF-8 are accepted today", async () => {
-  assert.equal(await reply(invalidUTF8('"', '"')), "\uFFFD");
 });
 
 test("the response size limit is inclusive and is checked while reading", async () => {
