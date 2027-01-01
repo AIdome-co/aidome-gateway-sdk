@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Iterator
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -14,6 +15,31 @@ class InvalidJSONError(ValueError):
     """The content is not JSON. Callers choose the public error."""
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# str.strip() also removes these separators, so look for them before stripping.
+_CONTROL_STRIPPED = re.compile(r"[\x1c-\x1f]")
+_INCOMPLETE_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
+def _check_path(path: str) -> None:
+    """Refuse unreadable escapes, and backslashes or traversal however often they are encoded."""
+    try:
+        if _INCOMPLETE_ESCAPE.search(path):
+            raise ValueError
+        decoded = unquote(path, errors="strict")
+    except ValueError:
+        raise ValidationError("Gateway base URL path encoding is invalid") from None
+    previous = path
+    while True:
+        if "\\" in decoded:
+            raise ValidationError("Gateway base URL must not contain backslashes")
+        if any(segment in {".", ".."} for segment in decoded.split("/")):
+            raise ValidationError("Gateway base URL path must not contain traversal segments")
+        if decoded == previous:
+            return
+        previous, decoded = decoded, unquote(decoded)
+
+
 def parse_base_url(value: str, *, check_transport: Callable[[str, str], None]) -> str:
     """Return the base URL without surrounding whitespace, trailing slashes, or empty ?/#.
 
@@ -21,10 +47,17 @@ def parse_base_url(value: str, *, check_transport: Callable[[str, str], None]) -
     """
     if not isinstance(value, str) or not value.strip():
         raise ValidationError("A Gateway base URL is required")
+    text = value.strip()
+    if _CONTROL.search(text) or _CONTROL_STRIPPED.search(value):
+        raise ValidationError("Gateway base URL must not contain control characters")
+    if "\\" in text:
+        raise ValidationError("Gateway base URL must not contain backslashes")
     try:
-        parsed = urlsplit(value.strip())
+        parsed = urlsplit(text)
         hostname = parsed.hostname
         _ = parsed.port
+        if hostname:
+            hostname.encode("idna")  # refuses empty and overlong host labels
     except ValueError:
         raise ValidationError("Gateway base URL is invalid") from None
     if parsed.scheme not in {"https", "http"} or not hostname:
@@ -34,10 +67,7 @@ def parse_base_url(value: str, *, check_transport: Callable[[str, str], None]) -
     if parsed.query or parsed.fragment:
         raise ValidationError("Gateway base URL must not include a query or fragment")
     check_transport(parsed.scheme, hostname)
-
-    decoded_path = unquote(parsed.path)
-    if any(segment in {".", ".."} for segment in decoded_path.split("/")):
-        raise ValidationError("Gateway base URL path must not contain traversal segments")
+    _check_path(parsed.path)
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", ""))
 
 

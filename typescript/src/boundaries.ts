@@ -1,8 +1,32 @@
 import { ProtocolError, ValidationError } from "./errors.js";
 
-function rejectTraversal(path: string): void {
-  if (path.split("/").some((part) => part === "." || part === "..")) {
-    throw new ValidationError("Gateway base URL path must not contain traversal segments");
+function hasControlCharacter(value: string): boolean {
+  return [...value].some((character) => character < " " || character === "\x7f");
+}
+
+/** A host needs labels of 1 to 63 characters. One trailing dot is allowed. */
+function hasInvalidLabel(hostname: string): boolean {
+  if (hostname.startsWith("[")) return false;
+  return hostname.replace(/\.$/, "").split(".").some((label) => label.length < 1 || label.length > 63);
+}
+
+/** Refuse unreadable escapes, and backslashes or traversal however often they are encoded. */
+function checkPath(path: string): void {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    throw new ValidationError("Gateway base URL path encoding is invalid");
+  }
+  let previous = path;
+  while (true) {
+    if (decoded.includes("\\")) throw new ValidationError("Gateway base URL must not contain backslashes");
+    if (decoded.split("/").some((part) => part === "." || part === "..")) {
+      throw new ValidationError("Gateway base URL path must not contain traversal segments");
+    }
+    if (decoded === previous) return;
+    previous = decoded;
+    decoded = decoded.replace(/%[0-7][0-9A-Fa-f]/g, (escape) => String.fromCharCode(parseInt(escape.slice(1), 16)));
   }
 }
 
@@ -13,27 +37,24 @@ function rejectTraversal(path: string): void {
 export function parseBaseURL(value: string, checkTransport: (url: URL) => void): string {
   const raw = value.trim();
   if (!raw) throw new ValidationError("A Gateway base URL is required");
-  const rawPath = raw.match(/^[A-Za-z][A-Za-z\d+.-]*:\/\/[^/?#]*(\/[^?#]*)?/)?.[1] ?? "";
-  let decodedRawPath: string;
-  try {
-    decodedRawPath = decodeURIComponent(rawPath);
-  } catch {
-    throw new ValidationError("Gateway base URL path encoding is invalid");
-  }
-  rejectTraversal(decodedRawPath);
+  // Check the text itself: new URL() silently repairs all of these.
+  if (hasControlCharacter(raw)) throw new ValidationError("Gateway base URL must not contain control characters");
+  if (raw.includes("\\")) throw new ValidationError("Gateway base URL must not contain backslashes");
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
     throw new ValidationError("Gateway base URL is invalid");
   }
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.hostname) {
+  const [, authority, path] = /^https?:\/\/([^/?#]+)([^?#]*)/i.exec(raw) ?? [];
+  if (authority === undefined || path === undefined) {
     throw new ValidationError("Gateway base URL must be an absolute HTTP(S) URL");
   }
-  if (url.username || url.password) throw new ValidationError("Gateway base URL must not include credentials");
+  if (authority.includes("@")) throw new ValidationError("Gateway base URL must not include credentials");
+  if (hasInvalidLabel(url.hostname)) throw new ValidationError("Gateway base URL is invalid");
   if (url.search || url.hash) throw new ValidationError("Gateway base URL must not include a query or fragment");
   checkTransport(url);
-  rejectTraversal(decodeURIComponent(url.pathname));
+  checkPath(path);
   url.pathname = url.pathname.replace(/\/+$/, "");
   return url.toString().replace(/\/$/, "");
 }
