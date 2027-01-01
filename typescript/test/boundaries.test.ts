@@ -65,6 +65,9 @@ test("accepted base URLs", () => {
     ["https://gateway.example.test/%C3%A9/v1", "https://gateway.example.test/%C3%A9/v1"],
     ["https://gateway.example.test/a%2Fb/v1", "https://gateway.example.test/a%2Fb/v1"],
     ["https://gateway.example.test/a%25b/v1", "https://gateway.example.test/a%25b/v1"],
+    ["https://gateway.example.test/a%25zz/v1", "https://gateway.example.test/a%25zz/v1"],
+    ["https://gateway.example.test/a%252Fb/v1", "https://gateway.example.test/a%252Fb/v1"],
+    [`https://${"a".repeat(63)}.test/v1`, `https://${"a".repeat(63)}.test/v1`],
     ["https://gateway.example.test./v1", "https://gateway.example.test./v1"],
     ["https://my_gateway.example.test/v1", "https://my_gateway.example.test/v1"],
     ["https://bücher.example.test/v1", "https://xn--bcher-kva.example.test/v1"],
@@ -72,27 +75,42 @@ test("accepted base URLs", () => {
   ] as const) assert.equal(baseURL(value), expected, JSON.stringify(value));
 });
 
-test("ambiguous base URLs are accepted today", () => {
-  for (const [value, expected] of [
-    ["https://gateway.example.test/a\\b/v1", "https://gateway.example.test/a/b/v1"],
-    ["https://gateway.example.test/a\\..\\v1", "https://gateway.example.test/v1"],
-    ["https://gateway.exa\tmple.test/v1", "https://gateway.example.test/v1"],
-    ["https://gateway.example.test/a\nb/v1", "https://gateway.example.test/ab/v1"],
-    ["https://gateway.example.test/a\0b/v1", "https://gateway.example.test/a%00b/v1"],
-    ["https://gateway.example.test/a\x7fb/v1", "https://gateway.example.test/a%7Fb/v1"],
-    ["\x1fhttps://gateway.example.test/v1", "https://gateway.example.test/v1"],
-    ["https://gateway.example.test/a%5Cb/v1", "https://gateway.example.test/a%5Cb/v1"],
-    ["https://gateway.example.test/%252e%252e/v1", "https://gateway.example.test/%252e%252e/v1"],
-    ["https:gateway.example.test/v1", "https://gateway.example.test/v1"],
-    ["https:/gateway.example.test/v1", "https://gateway.example.test/v1"],
-    ["https:///gateway.example.test/v1", "https://gateway.example.test/v1"],
-    ["https://@gateway.example.test/v1", "https://gateway.example.test/v1"],
-    ["https://:@gateway.example.test/v1", "https://gateway.example.test/v1"],
-    ["https://a..b/v1", "https://a..b/v1"],
-    [`https://${"a".repeat(64)}.test/v1`, `https://${"a".repeat(64)}.test/v1`],
-    ["https://gateway.example.test/v1?", "https://gateway.example.test/v1?"],
-    ["https://gateway.example.test/v1#", "https://gateway.example.test/v1#"],
-  ] as const) assert.equal(baseURL(value), expected, JSON.stringify(value));
+test("ambiguous base URLs are refused instead of repaired", () => {
+  const backslash = "Gateway base URL must not contain backslashes";
+  const control = "Gateway base URL must not contain control characters";
+  const traversal = "Gateway base URL path must not contain traversal segments";
+  const absolute = "Gateway base URL must be an absolute HTTP(S) URL";
+  const credentials = "Gateway base URL must not include credentials";
+  const invalid = "Gateway base URL is invalid";
+  for (const [value, message] of [
+    ["https://gateway.example.test/a\\b/v1", backslash],
+    ["https://gateway.example.test/a\\..\\v1", backslash],
+    ["https://gateway.example.test\\@other.example.test/v1", backslash],
+    ["https://gateway.example.test/a%5Cb/v1", backslash],
+    ["https://gateway.example.test/a%255cb/v1", backslash],
+    ["https://gateway.exa\tmple.test/v1", control],
+    ["https://gateway.example.test/a\nb/v1", control],
+    ["https://gateway.example.test/a\0b/v1", control],
+    ["https://gateway.example.test/a\x7fb/v1", control],
+    ["\x1fhttps://gateway.example.test/v1", control],
+    ["https://gateway.example.test/%252e%252e/v1", traversal],
+    ["https://gateway.example.test/%25252e%2525252e/v1", traversal],
+    ["https://gateway.example.test/a%252F%2e.%252Fb/v1", traversal],
+    ["https://gateway.example.test/%25zz%252F%252e%252e/v1", traversal],
+    ["https:gateway.example.test/v1", absolute],
+    ["https:/gateway.example.test/v1", absolute],
+    ["https:///gateway.example.test/v1", absolute],
+    ["https://@gateway.example.test/v1", credentials],
+    ["https://:@gateway.example.test/v1", credentials],
+    ["https://a..b/v1", invalid],
+    ["https://.a.test/v1", invalid],
+    ["https://a.test../v1", invalid],
+    [`https://${"a".repeat(64)}.test/v1`, invalid],
+  ] as const) assert.throws(() => baseURL(value), { name: "ValidationError", message }, JSON.stringify(value));
+});
+
+test("an empty query or fragment in a base URL is kept today", () => {
+  for (const value of ["https://gateway.example.test/v1?", "https://gateway.example.test/v1#"]) assert.equal(baseURL(value), value);
 });
 
 test("rejected base URLs", () => {

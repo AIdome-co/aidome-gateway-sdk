@@ -117,6 +117,9 @@ class Chunks(httpx.SyncByteStream, httpx.AsyncByteStream):
         ("https://gateway.example.test/%C3%A9/v1", "https://gateway.example.test/%C3%A9/v1"),
         ("https://gateway.example.test/a%2Fb/v1", "https://gateway.example.test/a%2Fb/v1"),
         ("https://gateway.example.test/a%25b/v1", "https://gateway.example.test/a%25b/v1"),
+        ("https://gateway.example.test/a%25zz/v1", "https://gateway.example.test/a%25zz/v1"),
+        ("https://gateway.example.test/a%252Fb/v1", "https://gateway.example.test/a%252Fb/v1"),
+        (f"https://{'a' * 63}.test/v1", f"https://{'a' * 63}.test/v1"),
         ("https://gateway.example.test./v1", "https://gateway.example.test./v1"),
         ("https://my_gateway.example.test/v1", "https://my_gateway.example.test/v1"),
         ("https://bücher.example.test/v1", "https://bücher.example.test/v1"),
@@ -127,28 +130,42 @@ def test_accepted_base_urls(value: str, expected: str) -> None:
     assert _base_url(value) == expected
 
 
+BACKSLASH = "Gateway base URL must not contain backslashes"
+CONTROL = "Gateway base URL must not contain control characters"
+TRAVERSAL = "Gateway base URL path must not contain traversal segments"
+ENCODING = "Gateway base URL path encoding is invalid"
+INVALID = "Gateway base URL is invalid"
+
+
 @pytest.mark.parametrize(
-    ("value", "expected"),
+    ("value", "message"),
     [
-        ("https://gateway.example.test/a\\b/v1", "https://gateway.example.test/a\\b/v1"),
-        ("https://gateway.exa\tmple.test/v1", "https://gateway.example.test/v1"),
-        ("https://gateway.example.test/a\nb/v1", "https://gateway.example.test/ab/v1"),
-        ("https://gateway.example.test/a\x00b/v1", "https://gateway.example.test/a\x00b/v1"),
-        ("https://gateway.example.test/a\x7fb/v1", "https://gateway.example.test/a\x7fb/v1"),
-        ("\x1fhttps://gateway.example.test/v1", "https://gateway.example.test/v1"),
-        ("https://gateway.example.test/a%5Cb/v1", "https://gateway.example.test/a%5Cb/v1"),
-        (
-            "https://gateway.example.test/%252e%252e/v1",
-            "https://gateway.example.test/%252e%252e/v1",
-        ),
-        ("https://gateway.example.test/a%zz/v1", "https://gateway.example.test/a%zz/v1"),
-        ("https://gateway.example.test/%ff/v1", "https://gateway.example.test/%ff/v1"),
-        ("https://a..b/v1", "https://a..b/v1"),
-        (f"https://{'a' * 64}.test/v1", f"https://{'a' * 64}.test/v1"),
+        ("https://gateway.example.test/a\\b/v1", BACKSLASH),
+        ("https://gateway.example.test\\@other.example.test/v1", BACKSLASH),
+        ("https://gateway.example.test/a%5Cb/v1", BACKSLASH),
+        ("https://gateway.example.test/a%255cb/v1", BACKSLASH),
+        ("https://gateway.exa\tmple.test/v1", CONTROL),
+        ("https://gateway.example.test/a\nb/v1", CONTROL),
+        ("https://gateway.example.test/a\x00b/v1", CONTROL),
+        ("https://gateway.example.test/a\x7fb/v1", CONTROL),
+        ("\x1fhttps://gateway.example.test/v1", CONTROL),
+        ("https://gateway.example.test/%252e%252e/v1", TRAVERSAL),
+        ("https://gateway.example.test/%25252e%2525252e/v1", TRAVERSAL),
+        ("https://gateway.example.test/a%252F%2e.%252Fb/v1", TRAVERSAL),
+        ("https://gateway.example.test/%25zz%252F%252e%252e/v1", TRAVERSAL),
+        ("https://gateway.example.test/a%zz/v1", ENCODING),
+        ("https://gateway.example.test/a%/v1", ENCODING),
+        ("https://gateway.example.test/%ff/v1", ENCODING),
+        ("https://a..b/v1", INVALID),
+        ("https://.a.test/v1", INVALID),
+        ("https://a.test../v1", INVALID),
+        (f"https://{'a' * 64}.test/v1", INVALID),
     ],
 )
-def test_ambiguous_base_urls_are_accepted_today(value: str, expected: str) -> None:
-    assert _base_url(value) == expected
+def test_ambiguous_base_urls_are_refused(value: str, message: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        _base_url(value)
+    assert str(caught.value) == message
 
 
 @pytest.mark.parametrize(
