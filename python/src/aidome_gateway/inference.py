@@ -10,9 +10,9 @@ from datetime import UTC
 from email.utils import format_datetime, parsedate_to_datetime
 from typing import Any
 
+from ._boundaries import InvalidJSONError, decode_json, limit_stream, limit_stream_async
 from .auth import resolve_token
 from .config import GatewayConfig
-from .errors import ProtocolError
 
 _SAFE_NATIVE_ERROR_VALUE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
@@ -22,8 +22,8 @@ def _native_error_code(content: bytes, headers: Any) -> str | None:
     if content_type != "application/json" and not content_type.endswith("+json"):
         return None
     try:
-        body = json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        body = decode_json(content)
+    except InvalidJSONError:
         return None
     error = body.get("error") if isinstance(body, dict) else None
     code = error.get("code") if isinstance(error, dict) else None
@@ -62,20 +62,13 @@ def _native_error_headers(headers: Any) -> dict[str, str]:
 def _redacted_native_error_response(response: Any, request: Any, limit: int, httpx2: Any) -> Any:
     if response.status_code < 300:
         return response
-    content = bytearray()
     try:
-        for chunk in response.iter_bytes():
-            content.extend(chunk)
-            if len(content) > limit:
-                raise ProtocolError(
-                    "Gateway response exceeded the configured size limit",
-                    code="response_too_large",
-                )
+        content = b"".join(limit_stream(response.iter_bytes(), limit))
     finally:
         original_headers = response.headers
         extensions = response.extensions
         response.close()
-    code = _native_error_code(bytes(content), original_headers)
+    code = _native_error_code(content, original_headers)
     error: dict[str, str] = {"message": "Gateway request failed"}
     if code:
         error["code"] = code
@@ -94,20 +87,14 @@ async def _redacted_native_error_response_async(
 ) -> Any:
     if response.status_code < 300:
         return response
-    content = bytearray()
     try:
-        async for chunk in response.aiter_bytes():
-            content.extend(chunk)
-            if len(content) > limit:
-                raise ProtocolError(
-                    "Gateway response exceeded the configured size limit",
-                    code="response_too_large",
-                )
+        chunks = limit_stream_async(response.aiter_bytes(), limit)
+        content = b"".join([chunk async for chunk in chunks])
     finally:
         original_headers = response.headers
         extensions = response.extensions
         await response.aclose()
-    code = _native_error_code(bytes(content), original_headers)
+    code = _native_error_code(content, original_headers)
     error: dict[str, str] = {"message": "Gateway request failed"}
     if code:
         error["code"] = code
@@ -136,16 +123,8 @@ def _bounded_httpx2(config: GatewayConfig, *, asynchronous: bool, transport: Any
             def __init__(self, inner: Any) -> None:
                 self.inner = inner
 
-            async def __aiter__(self) -> AsyncIterator[bytes]:
-                total = 0
-                async for chunk in self.inner:
-                    total += len(chunk)
-                    if total > limit:
-                        raise ProtocolError(
-                            "Gateway response exceeded the configured size limit",
-                            code="response_too_large",
-                        )
-                    yield chunk
+            def __aiter__(self) -> AsyncIterator[bytes]:
+                return limit_stream_async(self.inner, limit)
 
             async def aclose(self) -> None:
                 await self.inner.aclose()
@@ -188,15 +167,7 @@ def _bounded_httpx2(config: GatewayConfig, *, asynchronous: bool, transport: Any
             self.inner = inner
 
         def __iter__(self) -> Iterator[bytes]:
-            total = 0
-            for chunk in self.inner:
-                total += len(chunk)
-                if total > limit:
-                    raise ProtocolError(
-                        "Gateway response exceeded the configured size limit",
-                        code="response_too_large",
-                    )
-                yield chunk
+            return limit_stream(self.inner, limit)
 
         def close(self) -> None:
             self.inner.close()

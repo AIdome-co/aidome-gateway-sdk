@@ -1,3 +1,4 @@
+import { parseBaseURL } from "./boundaries.js";
 import { ValidationError } from "./errors.js";
 
 export type TokenProvider = () => string;
@@ -50,56 +51,30 @@ function isLoopback(hostname: string): boolean {
 
 function validateOptions(options: GatewayConfigOptions, inference: boolean): string {
   if (typeof options.tokenProvider !== "function") throw new ValidationError("A token provider callback is required");
-  const raw = options.baseURL.trim();
-  if (!raw) throw new ValidationError("A Gateway base URL is required");
-  const rawPath = raw.match(/^[A-Za-z][A-Za-z\d+.-]*:\/\/[^/?#]*(\/[^?#]*)?/)?.[1] ?? "";
-  let decodedRawPath: string;
-  try {
-    decodedRawPath = decodeURIComponent(rawPath);
-  } catch {
-    throw new ValidationError("Gateway base URL path encoding is invalid");
-  }
-  if (decodedRawPath.split("/").some((part) => part === "." || part === "..")) {
-    throw new ValidationError("Gateway base URL path must not contain traversal segments");
-  }
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new ValidationError("Gateway base URL is invalid");
-  }
-  if (!new Set(["http:", "https:"]).has(url.protocol) || !url.hostname) {
-    throw new ValidationError("Gateway base URL must be an absolute HTTP(S) URL");
-  }
-  if (url.username || url.password) throw new ValidationError("Gateway base URL must not include credentials");
-  if (url.search || url.hash) throw new ValidationError("Gateway base URL must not include a query or fragment");
-  if (options.allowInsecureLoopback !== undefined && typeof options.allowInsecureLoopback !== "boolean") {
-    throw new ValidationError("Loopback HTTP option must be a boolean");
-  }
-  if (options.verifyTLS !== undefined && options.verifyTLS !== "system") {
-    throw new ValidationError("TLS verification option is invalid");
-  }
-  if (options.retryPolicy !== undefined && !(options.retryPolicy instanceof RetryPolicy)) {
-    throw new ValidationError("retryPolicy must be a RetryPolicy");
-  }
-  if (options.fetch !== undefined && typeof options.fetch !== "function") {
-    throw new ValidationError("fetch must be a function");
-  }
-  const loopbackAllowed = options.allowInsecureLoopback === true && isLoopback(url.hostname);
-  if (url.protocol === "http:" && !loopbackAllowed) {
-    throw new ValidationError("HTTP is permitted only for explicitly enabled loopback fixtures");
-  }
-  const decodedPath = decodeURIComponent(url.pathname);
-  if (decodedPath.split("/").some((part) => part === "." || part === "..")) {
-    throw new ValidationError("Gateway base URL path must not contain traversal segments");
-  }
+  const baseURL = parseBaseURL(options.baseURL, (url) => {
+    if (options.allowInsecureLoopback !== undefined && typeof options.allowInsecureLoopback !== "boolean") {
+      throw new ValidationError("Loopback HTTP option must be a boolean");
+    }
+    if (options.verifyTLS !== undefined && options.verifyTLS !== "system") {
+      throw new ValidationError("TLS verification option is invalid");
+    }
+    if (options.retryPolicy !== undefined && !(options.retryPolicy instanceof RetryPolicy)) {
+      throw new ValidationError("retryPolicy must be a RetryPolicy");
+    }
+    if (options.fetch !== undefined && typeof options.fetch !== "function") {
+      throw new ValidationError("fetch must be a function");
+    }
+    const loopbackAllowed = options.allowInsecureLoopback === true && isLoopback(url.hostname);
+    if (url.protocol === "http:" && !loopbackAllowed) {
+      throw new ValidationError("HTTP is permitted only for explicitly enabled loopback fixtures");
+    }
+  });
   if (inference) {
-    const path = url.pathname.replace(/\/+$/, "");
+    const path = new URL(baseURL).pathname;
     if (path.endsWith("/v1/v1")) throw new ValidationError("Inference base URL must contain exactly one /v1 suffix");
     if (!path.endsWith("/v1")) throw new ValidationError("Inference base URL must end in /v1");
   }
-  url.pathname = url.pathname.replace(/\/+$/, "");
-  return url.toString().replace(/\/$/, "");
+  return baseURL;
 }
 
 export class GatewayConfig {
