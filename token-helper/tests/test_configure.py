@@ -1,5 +1,8 @@
 import io
 import json
+import shlex
+import subprocess
+import sys
 import tomllib
 import urllib.error
 
@@ -650,3 +653,172 @@ def test_main_setup_signs_in_without_printing_or_writing_the_token(tmp_path):
     written = [p for p in m.home.rglob("*") if p.is_file()]
     assert len(written) == 5
     assert not any("eyJ" in p.read_text() for p in written)
+
+
+# --- the user's own subscription login ------------------------------------------------------
+
+
+def test_codex_with_the_users_own_login(tmp_path):
+    m = machine(tmp_path)
+    configure.codex(m, SERVER, "m1", RAW)
+    path = configure.codex(m, SERVER, "", RAW, own_login=True)
+    doc = tomllib.loads(path.read_text())
+    assert doc["model_provider"] == "aidome"
+    assert "model" not in doc
+    assert doc["model_providers"]["aidome"] == {
+        "name": "AIdome",
+        "base_url": "https://aidome.example.com/v1",
+        "wire_api": "responses",
+        "requires_openai_auth": True,
+        "gateway_oauth": {
+            "delivery": {"kind": "header", "name": "X-AIdome-Token"},
+            "credential_export": {"command": "aidome-token", "args": RAW},
+        },
+    }
+    # And back to the AIdome token as the only login.
+    doc = tomllib.loads(configure.codex(m, SERVER, "m1", RAW).read_text())
+    assert doc["model_providers"]["aidome"]["auth"] == {"command": "aidome-token", "args": RAW}
+    assert "requires_openai_auth" not in doc["model_providers"]["aidome"]
+
+
+OWN = ["--server", SERVER, "--own-login"]
+
+
+def test_setup_own_login_sets_up_codex_and_claude(tmp_path):
+    """The acceptance case: a clean computer, one command, no file edited by hand."""
+    code, calls, out, err, m = run_setup(tmp_path, OWN)
+    assert (code, calls) == (0, [RAW])  # the sign-in itself may ask the user
+    assert out.count(" ok ") == 2 and "goose" not in out
+    codex = tomllib.loads((m.home / ".codex" / "config.toml").read_text())
+    assert "model" not in codex
+    oauth = codex["model_providers"]["aidome"]["gateway_oauth"]
+    assert oauth["credential_export"]["args"] == [*RAW, "--no-prompt"]
+    assert json.loads((m.home / ".claude" / "settings.json").read_text()) == {
+        "env": {"ANTHROPIC_BASE_URL": SERVER},
+        "customHeadersHelper": f"aidome-token --server {SERVER} --format headers --no-prompt",
+    }
+
+
+def test_setup_own_login_skips_what_is_not_installed(tmp_path):
+    code, _, out, _, m = run_setup(tmp_path, OWN, installed={"claude"})
+    assert code == 0
+    assert "-- codex" in out and "ok claude" in out
+    assert not (m.home / ".codex").exists()
+
+
+def test_setup_own_login_uses_the_model_for_claude_only(tmp_path):
+    code, _, _, _, m = run_setup(tmp_path, [*OWN, "--model", "opus"])
+    assert code == 0
+    assert "model" not in tomllib.loads((m.home / ".codex" / "config.toml").read_text())
+    assert json.loads((m.home / ".claude" / "settings.json").read_text())["model"] == "opus"
+
+
+def test_setup_own_login_keeps_the_sign_in_flags(tmp_path):
+    flags = ["--issuer", "https://id.example.com/realms/x", "--client-id", "abc"]
+    flags += ["--scopes", "openid email"]
+    _, _, _, _, m = run_setup(tmp_path, [*OWN, *flags])
+    codex = tomllib.loads((m.home / ".codex" / "config.toml").read_text())
+    args = codex["model_providers"]["aidome"]["gateway_oauth"]["credential_export"]["args"]
+    assert args == ["--server", SERVER, *flags, "--format", "raw", "--no-prompt"]
+    helper = json.loads((m.home / ".claude" / "settings.json").read_text())["customHeadersHelper"]
+    assert shlex.split(helper) == [
+        *["aidome-token", "--server", SERVER, *flags],
+        *["--format", "headers", "--no-prompt"],
+    ]
+
+
+def test_setup_own_login_again_changes_nothing(tmp_path):
+    m = machine(tmp_path)
+    settings = m.home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    old = {"theme": "dark", "model": "opus", "env": {"FOO": "1"}, "hooks": {}}
+    settings.write_text(json.dumps(old))
+    _, _, out, _, _ = run_setup(tmp_path, OWN, m=m)
+    assert f"the old file is now {settings}.aidome-backup-20261221-120000" in out
+    first = settings.read_bytes()
+    doc = json.loads(first)
+    assert doc.pop("customHeadersHelper")
+    assert doc.pop("env") == {"FOO": "1", "ANTHROPIC_BASE_URL": SERVER}
+    assert doc == {"theme": "dark", "model": "opus", "hooks": {}}
+
+    code, _, out, _, _ = run_setup(tmp_path, OWN, m=m)
+    assert (code, out.count(" ok "), "old file" in out) == (0, 2, False)
+    assert settings.read_bytes() == first
+    assert backups(settings) == ["settings.json.aidome-backup-20261221-120000"]
+    assert backups(m.home / ".codex" / "config.toml") == []
+
+
+@pytest.mark.parametrize(
+    ("old", "named"),
+    [
+        ({"apiKeyHelper": "mine"}, "apiKeyHelper"),  # pragma: allowlist secret
+        ({"env": {"ANTHROPIC_AUTH_TOKEN": "x"}}, "env.ANTHROPIC_AUTH_TOKEN"),
+        ({"env": {"ANTHROPIC_API_KEY": "x"}}, "env.ANTHROPIC_API_KEY"),  # pragma: allowlist secret
+        ({"customHeadersHelper": "mine"}, "customHeadersHelper"),
+    ],
+)
+def test_claude_own_login_leaves_other_credentials_to_the_user(tmp_path, old, named):
+    """Claude Code would send them in place of the Claude login."""
+    path = tmp_path / "home" / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(old))
+    code, _, out, _, _ = run_setup(tmp_path, OWN)
+    assert code == 1
+    assert "!! claude" in out and named in out and "ok codex" in out
+    assert json.loads(path.read_text()) == old
+    assert backups(path) == []
+
+
+def test_setup_own_login_warns_about_a_credential_in_the_terminal(tmp_path):
+    env = {"ANTHROPIC_API_KEY": "not-printed"}  # pragma: allowlist secret
+    code, _, out, err, _ = run_setup(tmp_path, OWN, env=env)
+    assert code == 0
+    assert "ANTHROPIC_API_KEY is set" in err
+    assert "not-printed" not in out + err
+
+
+def test_claude_back_to_the_aidome_token_as_the_only_login(tmp_path):
+    m = machine(tmp_path)
+    configure.claude(m, SERVER, "", RAW, own_login=True)
+    doc = json.loads(configure.claude(m, SERVER, "m1", RAW).read_text())
+    assert "customHeadersHelper" not in doc
+    assert doc["apiKeyHelper"].startswith("aidome-token ")
+
+
+def test_the_written_command_survives_the_real_shell(tmp_path):
+    """Through this system's own shell, as Claude Code runs it: cmd on Windows."""
+    script = tmp_path / "a helper.py"
+    script.write_text("import json, sys\nprint(json.dumps({'X-AIdome-Token': sys.argv[1:]}))\n")
+    windows = sys.platform == "win32"
+    args = ["--server", f"{SERVER}/a&b=c", "--scopes", "openid email", "--format", "raw"]
+    path = configure.claude(machine(tmp_path, windows=windows), SERVER, "", args, own_login=True)
+    command = json.loads(path.read_text())["customHeadersHelper"]
+    argv = [sys.executable, str(script)]
+    stand_in = subprocess.list2cmdline(argv) if windows else shlex.join(argv)
+    done = subprocess.run(
+        command.replace("aidome-token", stand_in, 1), shell=True, capture_output=True, check=True
+    )
+    assert json.loads(done.stdout) == {
+        "X-AIdome-Token": ["headers" if a == "raw" else a for a in args]
+    }
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_windows_files_are_under_userprofile(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "Some User"))
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    m = configure.Machine.current()
+    assert m.windows
+    assert configure.codex(m, SERVER, "", RAW, own_login=True) == (
+        tmp_path / "Some User" / ".codex" / "config.toml"
+    )
+    assert configure.claude(m, SERVER, "", RAW, own_login=True) == (
+        tmp_path / "Some User" / ".claude" / "settings.json"
+    )
+
+
+@pytest.mark.parametrize("argv", [["--own-login", "--tool", "goose"], []])
+def test_setup_refuses_flags_that_do_not_go_together(tmp_path, argv):
+    with pytest.raises(SystemExit):
+        run_setup(tmp_path, ["--server", SERVER, *argv])

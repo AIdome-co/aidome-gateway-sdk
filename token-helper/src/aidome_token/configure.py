@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TOOLS = ("codex", "opencode", "goose", "hermes", "claude")
+#: The tools that can keep the user's own subscription login (``--own-login``).
+OWN_LOGIN_TOOLS = ("codex", "claude")
 HELPER = "aidome-token"
 
 
@@ -41,6 +43,8 @@ class Machine:
     which: Callable[[str], str | None] = shutil.which
     stamp: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S"))
     run: Callable[[Sequence[str]], str] = field(default=lambda cmd: _output(cmd))
+    #: Where ``_write`` copied each file it replaced.
+    backups: dict[Path, Path] = field(default_factory=dict)
 
     @classmethod
     def current(cls) -> Machine:
@@ -62,6 +66,9 @@ def _output(cmd: Sequence[str]) -> str:
 
 
 def _write(machine: Machine, path: Path, text: str) -> None:
+    machine.backups.pop(path, None)
+    if path.exists() and path.read_bytes() == text.encode("utf-8"):
+        return  # set up like this already, so there is nothing to back up
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         backup = path.with_name(f"{path.name}.aidome-backup-{machine.stamp}")
@@ -70,7 +77,8 @@ def _write(machine: Machine, path: Path, text: str) -> None:
             n += 1
             backup = path.with_name(f"{path.name}.aidome-backup-{machine.stamp}-{n}")
         shutil.copy2(path, backup)
-    path.write_text(text, encoding="utf-8")
+        machine.backups[path] = backup
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _read(path: Path) -> str:
@@ -85,17 +93,45 @@ def _with_json_output(args: list[str]) -> list[str]:
     return ["json" if a == "raw" else a for a in args]
 
 
+def _with_headers_output(args: list[str]) -> list[str]:
+    """The helper's arguments for a tool that reads extra headers from its output."""
+    return ["headers" if a == "raw" else a for a in args]
+
+
 def _shell_command(machine: Machine, args: list[str]) -> str:
     """The helper as one line, quoted for the shell the tool runs it in."""
     argv = [HELPER, *args]
-    return subprocess.list2cmdline(argv) if machine.windows else shlex.join(argv)
+    if not machine.windows:
+        return shlex.join(argv)
+    return " ".join(_cmd_quote(arg) for arg in argv)
+
+
+def _cmd_quote(arg: str) -> str:
+    """``list2cmdline`` quotes spaces, but outside quotes cmd also reads ``&`` and others."""
+    quoted = subprocess.list2cmdline([arg])
+    return f'"{arg}"' if quoted == arg and re.search(r"[&|<>^(),;=]", arg) else quoted
 
 
 # --- Codex -----------------------------------------------------------------------
 # $CODEX_HOME/config.toml, else ~/.codex/config.toml, on every platform.
 
 
-def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+_CODEX_OWN_LOGIN = """\
+requires_openai_auth = true
+
+[model_providers.aidome.gateway_oauth]
+delivery = { kind = "header", name = "X-AIdome-Token" }
+
+[model_providers.aidome.gateway_oauth.credential_export]
+"""
+
+
+def codex(
+    machine: Machine, server: str, model: str, args: list[str], own_login: bool = False
+) -> Path:
+    """With ``own_login``, Codex keeps its ChatGPT login as ``Authorization`` and
+    sends the helper's token in ``X-AIdome-Token``. Codex then chooses the model
+    from the ChatGPT plan and rejects other names, so none is written or kept."""
     path = (machine.env_path("CODEX_HOME") or machine.home / ".codex") / "config.toml"
     kept: list[str] = []
     top = True
@@ -111,14 +147,15 @@ def codex(machine: Machine, server: str, model: str, args: list[str]) -> Path:
         kept.append(line)
     rest = "\n".join(kept).strip("\n")
     text = (
-        f'model_provider = "aidome"\nmodel = {json.dumps(model)}\n'
+        'model_provider = "aidome"\n'
+        + (f"model = {json.dumps(model)}\n" if not own_login else "")
         + (f"{rest}\n" if rest else "")
         + "\n[model_providers.aidome]\n"
         'name = "AIdome"\n'
         f"base_url = {json.dumps(server + '/v1')}\n"
-        'wire_api = "responses"\n\n'
-        "[model_providers.aidome.auth]\n"
-        f"command = {json.dumps(HELPER)}\n"
+        'wire_api = "responses"\n'
+        + (_CODEX_OWN_LOGIN if own_login else "\n[model_providers.aidome.auth]\n")
+        + f"command = {json.dumps(HELPER)}\n"
         f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
     )
     try:
@@ -271,23 +308,53 @@ def _without_entry(body: list[str], name: str) -> list[str]:
 # $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json (%USERPROFILE% on
 # Windows). Claude Code runs apiKeyHelper through the system shell (cmd on Windows),
 # sends its output as Authorization: Bearer and x-api-key, and reruns it every five
-# minutes, on a 401 or 403, and when the cached JWT has expired.
+# minutes, on a 401 or 403, and when the cached JWT has expired. customHeadersHelper
+# (2.1.341 and later) runs on the same occasions and prints a JSON object of headers.
 
 
-def claude(machine: Machine, server: str, model: str, args: list[str]) -> Path:
+CLAUDE_CREDENTIALS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+
+
+def claude(
+    machine: Machine, server: str, model: str, args: list[str], own_login: bool = False
+) -> Path:
+    """With ``own_login``, Claude Code keeps its Claude login as ``Authorization``, and
+    ``customHeadersHelper`` adds the helper's token in ``X-AIdome-Token``. Any other
+    credential would be sent in place of that login. Those are the user's to remove."""
     path = (machine.env_path("CLAUDE_CONFIG_DIR") or machine.home / ".claude") / "settings.json"
     try:
         doc = json.loads(_read(path) or "{}")
     except json.JSONDecodeError as exc:
-        raise SetupError(f"{path} is not plain JSON; add apiKeyHelper by hand") from exc
+        raise SetupError(f"{path} is not plain JSON; add the AIdome settings by hand") from exc
     if not isinstance(doc, dict):
         raise SetupError(f"{path} is not a JSON object")
     env = doc.setdefault("env", {})
     if not isinstance(env, dict):
         raise SetupError(f"{path} has an env that is not a JSON object")
-    doc["apiKeyHelper"] = _shell_command(machine, args)
+    headers = doc.get("customHeadersHelper")
+    ours = isinstance(headers, str) and HELPER in headers
+    if own_login:
+        others = ["apiKeyHelper"] if doc.get("apiKeyHelper") else []
+        others += [f"env.{name}" for name in CLAUDE_CREDENTIALS if env.get(name)]
+        if others:
+            raise SetupError(
+                f"{path} sets {' and '.join(others)}, which Claude Code sends in place of "
+                "your Claude login; remove that, and model if an earlier setup wrote it, "
+                "then rerun"
+            )
+        if headers and not ours:
+            raise SetupError(
+                f"{path} already has a customHeadersHelper, and Claude Code runs only one; "
+                "remove it, then rerun"
+            )
+        doc["customHeadersHelper"] = _shell_command(machine, _with_headers_output(args))
+    else:
+        doc["apiKeyHelper"] = _shell_command(machine, args)
+        if ours:  # from --own-login: AIdome refuses its token in both places
+            del doc["customHeadersHelper"]
     env["ANTHROPIC_BASE_URL"] = server
-    doc["model"] = model
+    if model:
+        doc["model"] = model
     _write(machine, path, json.dumps(doc, indent=2) + "\n")
     return path
 
@@ -306,6 +373,7 @@ class Result:
     tool: str
     status: str  # "done", "skipped", "failed"
     detail: str
+    backup: Path | None = None
 
 
 def configure(
@@ -314,17 +382,25 @@ def configure(
     model: str,
     helper_args: list[str],
     tools: Sequence[str] | None = None,
+    own_login: bool = False,
 ) -> list[Result]:
-    """Write each tool's settings. Without ``tools``, every installed one."""
+    """Write each tool's settings. Without ``tools``, every installed one.
+
+    ``own_login`` is for ``OWN_LOGIN_TOOLS`` only. Codex gets no ``model`` with it.
+    """
     results = []
-    for tool in tools or TOOLS:
+    for tool in tools or (OWN_LOGIN_TOOLS if own_login else TOOLS):
         if not tools and not machine.which(tool):
             results.append(Result(tool, "skipped", "not installed"))
             continue
         try:
-            path = WRITERS[tool](machine, server, model, helper_args)
+            if own_login:
+                write = {"codex": codex, "claude": claude}[tool]
+                path = write(machine, server, model, helper_args, own_login=True)
+            else:
+                path = WRITERS[tool](machine, server, model, helper_args)
         except (SetupError, OSError) as exc:
             results.append(Result(tool, "failed", str(exc)))
         else:
-            results.append(Result(tool, "done", str(path)))
+            results.append(Result(tool, "done", str(path), machine.backups.get(path)))
     return results

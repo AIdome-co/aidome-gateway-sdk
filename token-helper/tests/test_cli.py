@@ -569,3 +569,18 @@ def test_scopes_split_on_spaces_and_commas():
         "offline_access",
     ]
     assert cli.parse_scopes(None) == []
+
+
+def test_headers_format_is_the_aidome_header_as_json():
+    code, out, _, _ = run(["--server", SERVER, "--format", "headers"], discovery(target()))
+    assert code == 0
+    assert json.loads(out) == {"X-AIdome-Token": "eyJ.device"}
+
+
+def test_no_prompt_fails_instead_of_asking():
+    argv = ["--server", SERVER, "--no-prompt"]
+    code, out, err, _ = run(argv, discovery(target()), browser=lambda url: True)
+    assert (code, out) == (1, "")
+    assert "sign in again" in err
+    app = FakeApp.instances[0]
+    assert (app.device_flows, app.interactive_calls) == (0, [])

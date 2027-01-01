@@ -24,6 +24,7 @@ too, with the callback port the profile names.
 
 ``aidome-token setup`` signs in once and then writes the Codex, OpenCode 2.x,
 Goose, Hermes and Claude Code settings that run this command (see ``configure``).
+``aidome-token copilot`` sends GitHub Copilot's requests through AIdome (see ``copilot``).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import io
 import json
 import os
 import re
+import shlex
 import ssl
 import sys
 import time
@@ -44,7 +46,7 @@ from datetime import UTC, datetime
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
-from aidome_token import configure, loopback, oidc
+from aidome_token import configure, copilot, loopback, oidc
 
 DISCOVERY_PATH = "/.well-known/aidome-client.json"
 CACHE_FILE_NAME = "msal_token_cache.bin"
@@ -113,7 +115,7 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return parsed.scheme, (parsed.hostname or "").lower(), parsed.port
 
 
-def insecure_opener(base: str) -> Callable[..., Any]:
+def insecure_opener(base: str, *handlers: Any) -> Callable[..., Any]:
     """``urlopen`` without the TLS certificate check for the server at ``base``.
 
     Any other origin, such as the identity provider or one ``base`` redirects
@@ -128,7 +130,7 @@ def insecure_opener(base: str) -> Callable[..., Any]:
             context = unchecked if _origin(req.full_url) == _origin(base) else None
             return self.do_open(http.client.HTTPSConnection, req, context=context)
 
-    return urllib.request.build_opener(Handler()).open
+    return urllib.request.build_opener(Handler(), *handlers).open
 
 
 def oauth_client_target(profile: Any) -> dict[str, Any] | None:
@@ -368,11 +370,14 @@ def acquire(
     username: str | None,
     stderr: TextIO,
     interactive: bool = False,
+    prompt: bool = True,
 ) -> dict[str, Any]:
     for account in _tenant_accounts(app, tenant, username):
         silent: dict[str, Any] | None = app.acquire_token_silent(scopes, account=account)
         if silent and "access_token" in silent:
             return silent
+    if not prompt:
+        raise SignInError(oidc.SIGN_IN_ENDED)
     if interactive:
         # MSAL listens on http://localhost:<any port>, which Entra ID matches
         # against a registered http://localhost.
@@ -505,9 +510,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("raw", "json"),
+        choices=("raw", "json", "headers"),
         default="raw",
-        help="raw: the token alone (default); json: token, type and expiry.",
+        help="raw: the token alone (default); json: token, type and expiry; headers: a JSON "
+        f"object with the {copilot.TOKEN_HEADER} header.",
     )
     parser.add_argument(
         "--issuer",
@@ -532,6 +538,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Sign in with a code entered on another device instead of opening a browser "
         "(the default where no browser can be opened, such as over SSH).",
+    )
+    parser.add_argument(
+        "--no-prompt",
+        action="store_true",
+        help="Fail when you have to sign in again, instead of asking you to.",
     )
     parser.add_argument("--logout", action="store_true", help="Forget the cached sign-in.")
     _add_insecure_flag(parser)
@@ -568,6 +579,21 @@ def main(
             )
 
         return setup_main(argv[1:], sign_in, machine or configure.Machine.current(), stdout, stderr)
+    if argv[:1] == ["copilot"]:
+
+        def get_token(helper_args: list[str], out: TextIO) -> int:
+            return main(
+                helper_args,
+                opener=opener,
+                app_factory=app_factory,
+                oidc_store=oidc_store,
+                sleep=sleep,
+                stdout=out,
+                stderr=stderr,
+                find_browser=find_browser,
+            )
+
+        return copilot_main(argv[1:], get_token, stderr)
     args = _parser().parse_args(argv)
     browser = None if args.device_code else find_browser()
     try:
@@ -605,7 +631,9 @@ def main(
                 app.remove_account(account)
             return 0
 
-        result = acquire(app, scopes, tenant, args.username, stderr, browser is not None)
+        result = acquire(
+            app, scopes, tenant, args.username, stderr, browser is not None, not args.no_prompt
+        )
     except SignInError as exc:
         print(f"aidome-token: {exc}", file=stderr)
         return 1
@@ -629,7 +657,9 @@ def _setup_parser() -> argparse.ArgumentParser:
         help="Your AIdome server, e.g. https://<your-aidome-server> (or set AIDOME_SERVER).",
     )
     parser.add_argument(
-        "--model", required=True, help="A model ID your AIdome administrator enabled."
+        "--model",
+        help="A model ID your AIdome administrator enabled. Required without --own-login. With "
+        "it, only Claude Code uses it: Codex takes its models from your ChatGPT plan.",
     )
     parser.add_argument("--issuer", help="Google Workspace, Okta or Keycloak: the issuer.")
     parser.add_argument("--client-id", help="Google Workspace, Okta or Keycloak: the client ID.")
@@ -641,6 +671,12 @@ def _setup_parser() -> argparse.ArgumentParser:
         help="Set up only this tool (repeat for several). Default: every one installed.",
     )
     parser.add_argument(
+        "--own-login",
+        action="store_true",
+        help="Codex and Claude Code only: keep your ChatGPT or Claude login, so your company's "
+        "plan pays, and send the AIdome token next to it. Your administrator has to turn this on.",
+    )
+    parser.add_argument(
         "--no-sign-in",
         action="store_true",
         help="Write the settings without signing in first (for scripts that run before "
@@ -648,6 +684,104 @@ def _setup_parser() -> argparse.ArgumentParser:
     )
     _add_insecure_flag(parser)
     return parser
+
+
+def _helper_args(parser: argparse.ArgumentParser, args: argparse.Namespace, base: str) -> list[str]:
+    """The sign-in flags to run ``aidome-token`` with."""
+    if args.scopes and not args.issuer:
+        parser.error("--scopes goes with --issuer and --client-id.")
+    helper = ["--server", base]
+    for flag, value in (
+        ("--issuer", args.issuer),
+        ("--client-id", args.client_id),
+        ("--scopes", args.scopes),
+    ):
+        if value:
+            helper += [flag, value]
+    if args.insecure_skip_tls_verify:
+        helper.append(INSECURE_FLAG)
+    return helper
+
+
+def _copilot_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aidome-token copilot",
+        description=(
+            "Run a small server on this computer that sends GitHub Copilot's requests through "
+            "AIdome, with your own GitHub login. It runs until you stop it."
+        ),
+    )
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("AIDOME_SERVER"),
+        help="Your AIdome server, e.g. https://<your-aidome-server> (or set AIDOME_SERVER).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=copilot.DEFAULT_PORT,
+        help="The port on 127.0.0.1, as in Copilot's managed settings (default %(default)s).",
+    )
+    parser.add_argument("--issuer", help="As for aidome-token.")
+    parser.add_argument("--client-id", help="As for aidome-token.")
+    parser.add_argument("--scopes", help="As for aidome-token.")
+    _add_insecure_flag(parser)
+    return parser
+
+
+def copilot_main(
+    argv: list[str], get_token: Callable[[list[str], TextIO], int], stderr: TextIO
+) -> int:
+    parser = _copilot_parser()
+    args = parser.parse_args(argv)
+    if not args.server:
+        parser.error("--server is required (or set AIDOME_SERVER).")
+    try:
+        base = _server_base(args.server)
+    except SignInError as exc:
+        print(f"aidome-token: {exc}", file=stderr)
+        return 1
+    helper = _helper_args(parser, args, base)
+
+    # Sign in now, while the user is here. Later runs only renew.
+    if get_token(helper, io.StringIO()) != 0:
+        return 1
+
+    def renew() -> tuple[str, float]:
+        out = io.StringIO()
+        if get_token([*helper, "--no-prompt", "--format", "json"], out) != 0:
+            raise copilot.SignInEnded
+        body = json.loads(out.getvalue())
+        return body["access_token"], body["expires_on"]
+
+    if args.insecure_skip_tls_verify:
+        opener = insecure_opener(base, copilot.NoRedirect())
+    else:
+        opener = urllib.request.build_opener(copilot.NoRedirect()).open
+    try:
+        server = copilot.Server(
+            args.port,
+            base,
+            copilot.Tokens(renew),
+            opener,
+            "AIdome could not renew your sign-in. Run this in a terminal and try again: "
+            f"{configure.HELPER} {shlex.join([*helper, '--format', 'json'])}",
+        )
+    except (OSError, OverflowError) as exc:
+        print(f"aidome-token: could not listen on 127.0.0.1:{args.port}: {exc}.", file=stderr)
+        return 1
+    print(
+        f"aidome-token: Copilot goes through {base}. Listening on "
+        f"http://127.0.0.1:{server.server_address[1]}/copilot",
+        file=stderr,
+        flush=True,
+    )
+    with server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            return 0
+    return 0
 
 
 def setup_main(
@@ -661,24 +795,17 @@ def setup_main(
     args = parser.parse_args(argv)
     if not args.server:
         parser.error("--server is required (or set AIDOME_SERVER).")
+    if args.own_login:
+        if set(args.tool or ()) - set(configure.OWN_LOGIN_TOOLS):
+            parser.error("--own-login works with codex and claude only.")
+    elif not args.model:
+        parser.error("--model is required, except with --own-login.")
     try:
         base = _server_base(args.server)
     except SignInError as exc:
         print(f"aidome-token: {exc}", file=stderr)
         return 1
-    if args.scopes and not args.issuer:
-        parser.error("--scopes goes with --issuer and --client-id.")
-    helper = ["--server", base]
-    for flag, value in (
-        ("--issuer", args.issuer),
-        ("--client-id", args.client_id),
-        ("--scopes", args.scopes),
-    ):
-        if value:
-            helper += [flag, value]
-    if args.insecure_skip_tls_verify:
-        helper.append(INSECURE_FLAG)
-    helper += ["--format", "raw"]
+    helper = [*_helper_args(parser, args, base), "--format", "raw"]
 
     if not args.no_sign_in:
         # The tools give the helper a few seconds at most, so sign in now, while
@@ -688,10 +815,24 @@ def setup_main(
             print("aidome-token: sign-in failed, so no tool was changed.", file=stderr)
             return 1
 
-    results = configure.configure(machine, base, args.model, helper, args.tool)
+    # The tools run it in the background, where nobody expects a browser to open.
+    background = [*helper, "--no-prompt"] if args.own_login else helper
+    results = configure.configure(
+        machine, base, args.model or "", background, args.tool, own_login=args.own_login
+    )
     marks = {"done": "ok", "skipped": "--", "failed": "!!"}
     for r in results:
         print(f"  {marks[r.status]} {r.tool:9} {r.detail}", file=stdout)
+        if r.backup:
+            print(f"     {'':9} the old file is now {r.backup}", file=stdout)
+    if args.own_login and any(r.tool == "claude" and r.status == "done" for r in results):
+        for name in configure.CLAUDE_CREDENTIALS:
+            if machine.environ.get(name):
+                print(
+                    f"aidome-token: {name} is set in this terminal. Claude Code sends it in "
+                    "place of your Claude login, so remove it from your environment.",
+                    file=stderr,
+                )
     google = bool(args.issuer) and provider_for(args.issuer.strip().rstrip("/")) == "google"
     if google or machine.environ.get(oidc.CLIENT_SECRET_ENV):
         # A tool that starts without it only says that the command failed.
@@ -726,6 +867,8 @@ def _print(token: str, expires_on: int, fmt: str, stdout: TextIO) -> int:
         }
         json.dump(body, stdout)
         stdout.write("\n")
+    elif fmt == "headers":
+        json.dump({copilot.TOKEN_HEADER: token}, stdout)
     else:
         stdout.write(token)
     stdout.flush()
@@ -757,6 +900,7 @@ def _sign_in_oidc(
             logout=args.logout,
             sleep=sleep,
             browser=browser,
+            prompt=not args.no_prompt,
         )
     except oidc.OIDCError as exc:
         print(f"aidome-token: {exc}", file=stderr)
