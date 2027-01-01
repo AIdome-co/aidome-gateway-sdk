@@ -53,3 +53,8 @@ A successful response that cannot be read always raises `ProtocolError` with the
 - **Python:** extremely deep nesting, or an integer with thousands of digits. These raised `RecursionError` or `ValueError` before.
 
 Error responses are still read leniently. An unreadable error body does not hide the HTTP status, the typed error, or a readable error code. Events in a stream and bodies read by the official OpenAI and Anthropic clients are decoded as before.
+
+## Size limits and empty URL suffixes
+
+- **Python:** `stream_json` and the streaming methods built on it now count bytes as they arrive. Before, a line that never ended was buffered past `max_response_bytes`. The limit counts the bytes received, as in TypeScript, so both characters of a `\r\n` line ending count.
+- **TypeScript:** an empty `?` or `#` at the end of `baseURL` is dropped, as in Python. Before, it stayed in the URL and requests went to addresses such as `/v1?/models`.

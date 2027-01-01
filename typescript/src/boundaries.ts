@@ -56,6 +56,9 @@ export function parseBaseURL(value: string, checkTransport: (url: URL) => void):
   checkTransport(url);
   checkPath(path);
   url.pathname = url.pathname.replace(/\/+$/, "");
+  // An empty "?" or "#" would otherwise stay in the text and swallow appended path segments.
+  url.search = "";
+  url.hash = "";
   return url.toString().replace(/\/$/, "");
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  GatewayClient,
   GatewayConfig,
   GatewayError,
   MCPClient,
@@ -109,8 +110,20 @@ test("ambiguous base URLs are refused instead of repaired", () => {
   ] as const) assert.throws(() => baseURL(value), { name: "ValidationError", message }, JSON.stringify(value));
 });
 
-test("an empty query or fragment in a base URL is kept today", () => {
-  for (const value of ["https://gateway.example.test/v1?", "https://gateway.example.test/v1#"]) assert.equal(baseURL(value), value);
+test("an empty query or fragment is dropped, so requests keep their path", async () => {
+  for (const suffix of ["?", "#", "?#"]) {
+    const seen: string[] = [];
+    const client = new GatewayClient(new GatewayConfig({
+      baseURL: `https://gateway.example.test/v1${suffix}`,
+      tokenProvider: () => "fixture-token",
+      fetch: async (input) => {
+        seen.push(input instanceof Request ? input.url : input.toString());
+        return Response.json({ object: "list", data: [] });
+      },
+    }));
+    await client.listModels();
+    assert.deepEqual(seen, ["https://gateway.example.test/v1/models"]);
+  }
 });
 
 test("rejected base URLs", () => {
