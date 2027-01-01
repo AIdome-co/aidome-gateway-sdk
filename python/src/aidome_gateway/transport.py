@@ -213,7 +213,6 @@ class JSONTransport:
             "Content-Type": "application/json",
             "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
         }
-        total = 0
         try:
             with self._client.stream("POST", url, headers=headers, json=body) as response:
                 if 300 <= response.status_code < 400:
@@ -228,13 +227,13 @@ class JSONTransport:
                         "Gateway returned a non-streaming response", code="unexpected_content_type"
                     )
                 data_lines: list[str] = []
-                for line in response.iter_lines():
-                    total += len(line.encode("utf-8")) + 1
-                    if total > self.config.max_response_bytes:
-                        raise ProtocolError(
-                            "Gateway response exceeded the configured size limit",
-                            code="response_too_large",
-                        )
+                # Count bytes as they arrive: iter_lines() buffers a line until it ends.
+                bounded = httpx.Response(
+                    response.status_code,
+                    headers={"content-type": response.headers["content-type"]},
+                    stream=_LimitedSyncStream(response, self.config.max_response_bytes),
+                )
+                for line in bounded.iter_lines():
                     if not line:
                         if data_lines:
                             data = "\n".join(data_lines)
@@ -356,7 +355,6 @@ class AsyncJSONTransport:
             "Content-Type": "application/json",
             "User-Agent": "aidome-gateway-sdk/0.2.0-dev",
         }
-        total = 0
         try:
             async with self._client.stream("POST", url, headers=headers, json=body) as response:
                 if 300 <= response.status_code < 400:
@@ -371,13 +369,13 @@ class AsyncJSONTransport:
                         "Gateway returned a non-streaming response", code="unexpected_content_type"
                     )
                 data_lines: list[str] = []
-                async for line in response.aiter_lines():
-                    total += len(line.encode("utf-8")) + 1
-                    if total > self.config.max_response_bytes:
-                        raise ProtocolError(
-                            "Gateway response exceeded the configured size limit",
-                            code="response_too_large",
-                        )
+                # Count bytes as they arrive: iter_lines() buffers a line until it ends.
+                bounded = httpx.Response(
+                    response.status_code,
+                    headers={"content-type": response.headers["content-type"]},
+                    stream=_LimitedAsyncStream(response, self.config.max_response_bytes),
+                )
+                async for line in bounded.aiter_lines():
                     if not line:
                         if data_lines:
                             data = "\n".join(data_lines)

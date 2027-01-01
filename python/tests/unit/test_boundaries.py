@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 from collections.abc import AsyncIterator, Callable, Iterator
 
@@ -373,8 +374,39 @@ def test_stream_stops_at_done_and_ignores_an_unfinished_event(asynchronous: bool
 
 
 @both
-def test_stream_limit_covers_the_whole_stream(asynchronous: bool) -> None:
-    body = Chunks(*[b"data: 1\n\n"] * 20)
+def test_stream_limit_is_inclusive(asynchronous: bool) -> None:
+    content = 'data: "é"\n\n'.encode()
+    for limit in (len(content), len(content) - 1):
+
+        def read(limit: int = limit) -> list[object]:
+            return _stream(
+                lambda _: httpx.Response(200, headers=SSE, stream=Chunks(content)),
+                asynchronous=asynchronous,
+                max_response_bytes=limit,
+            )
+
+        if limit == len(content):
+            assert read() == ["é"]
+        else:
+            with pytest.raises(ProtocolError):
+                read()
+
+
+@both
+def test_stream_decodes_the_declared_charset_and_compression(asynchronous: bool) -> None:
+    headers = {"content-type": "text/event-stream; charset=latin-1", "content-encoding": "gzip"}
+    content = gzip.compress(b'data: "\xe9"\n\n')
+    events = _stream(
+        lambda _: httpx.Response(200, headers=headers, stream=Chunks(content)),
+        asynchronous=asynchronous,
+    )
+    assert events == ["é"]
+
+
+@both
+@pytest.mark.parametrize("part", [b"data: 1\n\n", b"x" * 9], ids=["events", "unfinished-line"])
+def test_stream_limit_covers_the_whole_stream(part: bytes, asynchronous: bool) -> None:
+    body = Chunks(*[part] * 20)
     with pytest.raises(ProtocolError) as caught:
         _stream(
             lambda _: httpx.Response(200, headers=SSE, stream=body),
