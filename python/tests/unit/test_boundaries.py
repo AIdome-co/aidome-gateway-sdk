@@ -273,7 +273,11 @@ def test_deeply_nested_json_is_decoded(asynchronous: bool) -> None:
 
 
 @both
-@pytest.mark.parametrize("content", [b"", b"{", b'"\xff"', b"{} x"])
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"{", b'"\xff"', b"{} x", b"[" * 200_000 + b"]" * 200_000, b"9" * 5000],
+    ids=["empty", "unfinished", "not-utf-8", "trailing-text", "extreme-nesting", "long-integer"],
+)
 def test_malformed_json_is_a_protocol_error(content: bytes, asynchronous: bool) -> None:
     with pytest.raises(ProtocolError) as caught:
         _request(
@@ -388,6 +392,11 @@ def test_stream_limit_covers_the_whole_stream(asynchronous: bool) -> None:
     [
         (httpx.Response(200, headers=SSE, content=b"data: {\n\n"), ProtocolError, "malformed_json"),
         (
+            httpx.Response(200, headers=SSE, content=b"data: " + b"[" * 200_000 + b"\n\n"),
+            ProtocolError,
+            "malformed_json",
+        ),
+        (
             httpx.Response(200, headers=JSON, content=b"{}"),
             ProtocolError,
             "unexpected_content_type",
@@ -418,7 +427,11 @@ def test_closing_a_stream_early_closes_the_response() -> None:
 
 
 @both
-@pytest.mark.parametrize("content", [b"{", b"\xff", b"", b"[]", b'{"error":"fixture-secret"}'])
+@pytest.mark.parametrize(
+    "content",
+    [b"{", b"\xff", b"", b"[]", b'{"error":"fixture-secret"}', b"[" * 200_000],
+    ids=["unfinished", "not-utf-8", "empty", "array", "text-error", "extreme-nesting"],
+)
 def test_unreadable_error_bodies_keep_the_status_error(content: bytes, asynchronous: bool) -> None:
     with pytest.raises(ForbiddenError) as caught:
         _request(

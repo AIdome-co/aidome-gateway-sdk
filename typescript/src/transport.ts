@@ -234,7 +234,7 @@ export class JSONTransport {
           continue;
         }
         const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-        const content = await response.text();
+        const content = new Uint8Array(await response.arrayBuffer());
         const requestID = requestId(response.headers);
         let payload: unknown;
         if (contentType === "application/json" || contentType.endsWith("+json")) {

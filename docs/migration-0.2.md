@@ -44,3 +44,12 @@ Some base URLs were accepted although a proxy, the HTTP library, and the SDK cou
 | An empty user name, `https://@host` | TypeScript dropped it; Python already refused it | Remove the `@` |
 
 An encoded slash (`%2F`) or percent sign (`%25`) in a deployment prefix still works.
+
+## Unreadable JSON responses
+
+A successful response that cannot be read always raises `ProtocolError` with the code `malformed_json`:
+
+- **TypeScript:** a body that is not valid UTF-8. Invalid bytes were replaced before, so a changed value could reach the caller. Python already refused it.
+- **Python:** extremely deep nesting, or an integer with thousands of digits. These raised `RecursionError` or `ValueError` before.
+
+Error responses are still read leniently. An unreadable error body does not hide the HTTP status, the typed error, or a readable error code. Events in a stream and bodies read by the official OpenAI and Anthropic clients are decoded as before.

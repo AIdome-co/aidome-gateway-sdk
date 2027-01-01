@@ -59,9 +59,10 @@ export function parseBaseURL(value: string, checkTransport: (url: URL) => void):
   return url.toString().replace(/\/$/, "");
 }
 
-/** Decode one JSON document, or return `undefined` for empty text. Throws if it is not JSON. */
-export function decodeJSON(content: string): unknown {
-  return content ? JSON.parse(content) as unknown : undefined;
+/** Decode one JSON document, or return `undefined` for empty content. Throws if it is not JSON in UTF-8. */
+export function decodeJSON(content: string | Uint8Array): unknown {
+  const text = typeof content === "string" ? content : new TextDecoder("utf-8", { fatal: true }).decode(content);
+  return text ? JSON.parse(text) as unknown : undefined;
 }
 
 function tooLarge(): ProtocolError {

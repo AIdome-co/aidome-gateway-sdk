@@ -75,7 +75,7 @@ def decode_json(content: bytes | str) -> Any:
     """Decode one JSON document or raise :class:`InvalidJSONError`."""
     try:
         return json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):  # also extreme nesting and very long integers
         raise InvalidJSONError("invalid JSON") from None
 
 
